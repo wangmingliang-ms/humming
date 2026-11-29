@@ -200,6 +200,7 @@ Do not reinterpret:
 /model [model-id|auto]
 /mode [mode-id]
 /permission [alwaysAsk|alwaysAllow|alwaysDeny]
+/effort [value]
 /profile
 /bind <path>
 /bind --chat <path>

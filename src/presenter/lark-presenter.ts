@@ -792,7 +792,8 @@ function isProfile(value: unknown): boolean {
   return (
     value === null ||
     (isRecord(value) &&
-      hasOnlyKeys(value, ["agent", "mode", "model", "permission"]) &&
+      hasOnlyKeys(value, ["agent", "mode", "model", "permission", "reasoningEffort"]) &&
+      (value.reasoningEffort === undefined || typeof value.reasoningEffort === "string") &&
       [value.agent, value.mode, value.model, value.permission].every(
         (field) => typeof field === "string",
       ))

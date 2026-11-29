@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { reasoningEffortConfigOption } from "../acp/session-capabilities.js";
 import { isDeepStrictEqual } from "node:util";
 import os from "node:os";
 import path from "node:path";
@@ -1985,6 +1986,8 @@ export class LarkGateway {
       setMode: (mode) =>
         this.handleSetControlsCommand({ modeId: mode }, chatId, threadId, messageId, context),
       listModes: () => this.handleListModesCommand(chatId, threadId, messageId),
+      setEffort: (effort) => this.handleEffortCommand(effort, chatId, threadId, messageId, context),
+      listEfforts: () => this.handleEffortCommand(null, chatId, threadId, messageId, context),
       setPermission: (permissionMode) =>
         this.handleSetControlsCommand(
           { gatewayPermissionMode: permissionMode },
@@ -2341,7 +2344,14 @@ export class LarkGateway {
     context: CommandContext = { isDirectMessage: false },
   ): Promise<void> {
     const result = await this.controlConfigureSession(chatId, threadId, { controls }, messageId);
-    if (!("rejected" in result) && this.shouldPersistGlobalDefaults(chatId, context)) {
+    if ("rejected" in result) {
+      await this.presenter.replyNoticeCard(
+        messageId,
+        buildProfileCommandFailureNotice("⚠️ 会话配置失败", result.reason),
+      );
+      return;
+    }
+    if (this.shouldPersistGlobalDefaults(chatId, context)) {
       await this.persistGlobalDefaultControls(controls, messageId);
     }
   }
@@ -2354,6 +2364,63 @@ export class LarkGateway {
     const snapshot = await this.resolveSessionCapabilitiesForListing(chatId, threadId, messageId);
     if (!snapshot) return;
     await this.presenter.replyCommandResultCard(messageId, buildModelListNotice(snapshot));
+  }
+
+  private async handleEffortCommand(
+    effort: string | null,
+    chatId: string,
+    threadId: string | null,
+    messageId: string,
+    context: CommandContext,
+  ): Promise<void> {
+    try {
+      const record = await this.sessionStore.getLatest(chatId, threadId);
+      const target = record?.pendingConfiguration?.targetAgent;
+      const snapshot = target
+        ? await probeAgentSessionCapabilities({
+            command: target.agentCommand,
+            args: [...target.agentArgs],
+            cwd: target.cwd,
+            env: target.agentEnv,
+            logger: this.logger,
+          })
+        : await this.resolveSessionCapabilitiesForListing(chatId, threadId, messageId);
+      if (!snapshot) return;
+      const option = reasoningEffortConfigOption(
+        "capabilities" in snapshot ? snapshot.capabilities.configOptions : snapshot.configOptions,
+      );
+      if (!option) throw new Error("当前 Agent 没有提供 Reasoning effort 配置。");
+      if (effort === null) {
+        await this.presenter.replyCommandResultCard(messageId, {
+          title: "Reasoning effort",
+          template: "blue",
+          body: `当前：${option.currentValue}\n可选：${formatSelectConfigValues(option.options)}\n设置：/effort <value>`,
+        });
+        return;
+      }
+      const choices = option.options.flatMap((choice) =>
+        "options" in choice ? choice.options : [choice],
+      );
+      const selected = choices.find(
+        (choice) => choice.value.toLowerCase() === effort.toLowerCase(),
+      );
+      if (!selected)
+        throw new Error(
+          `不支持 Reasoning effort：${effort}。可选：${formatSelectConfigValues(option.options)}`,
+        );
+      await this.handleSetControlsCommand(
+        { config: { [option.id]: { value: selected.value } } },
+        chatId,
+        threadId,
+        messageId,
+        context,
+      );
+    } catch (err) {
+      await this.presenter.replyNoticeCard(
+        messageId,
+        buildProfileCommandFailureNotice("⚠️ Reasoning effort 配置失败", formatControlFailure(err)),
+      );
+    }
   }
 
   private async handleListModesCommand(
@@ -4423,7 +4490,7 @@ function buildCapabilitiesNotice(
       "**Permission modes**",
       ...permissionLines,
       "",
-      "设置方式：/model <model-id|auto>、/mode <mode-id>、/permission <mode>。其他 Config 使用 `humming session configure --config <id=value>` 设置。",
+      "设置方式：/model <model-id|auto>、/mode <mode-id>、/effort <value>、/permission <mode>。其他 Config 使用 `humming session configure --config <id=value>` 设置。",
     ].join("\n"),
     template: "blue",
   };

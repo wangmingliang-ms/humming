@@ -1022,6 +1022,102 @@ function fakeCapabilitiesSnapshot(): SessionCapabilitiesSnapshot {
   };
 }
 
+describe("Reasoning effort slash command", () => {
+  const effortOption = {
+    id: "thinking",
+    name: "Thinking",
+    type: "select" as const,
+    category: "thought_level" as const,
+    currentValue: "medium",
+    options: [
+      { value: "medium", name: "Medium" },
+      { value: "high", name: "High" },
+    ],
+  };
+
+  function fixture(
+    configOptions: SessionCapabilitiesSnapshot["configOptions"] = [effortOption],
+    pending?: PendingSessionConfiguration,
+  ) {
+    const store = new MemorySessionStore([
+      {
+        ...existingClaudeSession(),
+        controls: { modelId: "base-model", gatewayPermissionMode: "alwaysAsk" },
+        ...(pending ? { pendingConfiguration: pending } : {}),
+      },
+    ]);
+    const events: PresenterEvents = {
+      warnings: [],
+      warningResolutions: [],
+      notices: [],
+      commandResults: [],
+      noticeUpdates: [],
+    };
+    const gateway = makeGateway(store, recordingPresenter(events));
+    const runtime = {
+      processing: true,
+      capabilities: () => ({ ...fakeCapabilitiesSnapshot(), configOptions }),
+    };
+    // This fixture stands in for an active runtime so configuration follows the real pending-queue path.
+    const testable = gateway as unknown as { chats: Map<string, typeof runtime> };
+    testable.chats.set("oc_A\u0000omt_1", runtime);
+    return { gateway, store, events };
+  }
+
+  it("lists actual effort values without changing the selected Model or Permission", async () => {
+    const { gateway, store, events } = fixture();
+    const before = await store.getLatest("oc_A", "omt_1");
+    await dispatchCommand(gateway, "/effort");
+    expect(events.commandResults.at(-1)?.body).toContain("medium=Medium, high=High");
+    expect(await store.getLatest("oc_A", "omt_1")).toEqual(before);
+  });
+
+  it("queues effort as an independent ACP config without changing Model or Permission", async () => {
+    const { gateway, store } = fixture();
+    await dispatchCommand(gateway, "/effort high");
+    const current = await store.getLatest("oc_A", "omt_1");
+    expect(current?.pendingConfiguration?.controls).toEqual({
+      config: { thinking: { value: "high" } },
+    });
+    expect(current?.controls).toEqual({
+      modelId: "base-model",
+      gatewayPermissionMode: "alwaysAsk",
+    });
+  });
+
+  it("rejects unavailable effort values and unsupported Agents without a pending change", async () => {
+    for (const options of [[effortOption], []]) {
+      const { gateway, store, events } = fixture(options);
+      await dispatchCommand(gateway, "/effort impossible");
+      expect((await store.getLatest("oc_A", "omt_1"))?.pendingConfiguration).toBeUndefined();
+      expect(events.notices.at(-1)?.title).toBe("⚠️ Reasoning effort 配置失败");
+    }
+  });
+
+  it("uses the pending target Agent's effort control rather than the current Agent's control", async () => {
+    const targetAgent: PendingTargetAgent = {
+      sessionId: "profile:effort-target",
+      profileOnly: true,
+      agentCommand: "target-acp",
+      agentArgs: [],
+      agentLabel: "target",
+      cwd: "/tmp",
+    };
+    const { gateway, store } = fixture([effortOption], { targetAgent, createdAt: 1, updatedAt: 1 });
+    probeAgentSessionCapabilitiesMock.mockResolvedValueOnce({
+      sessionId: "probe",
+      capabilities: { configOptions: [{ ...effortOption, id: "target-thinking" }] },
+    });
+    await dispatchCommand(gateway, "/effort high");
+    expect((await store.getLatest("oc_A", "omt_1"))?.pendingConfiguration?.controls).toEqual({
+      config: { "target-thinking": { value: "high" } },
+    });
+    expect(probeAgentSessionCapabilitiesMock).toHaveBeenCalledWith(
+      expect.objectContaining({ command: "target-acp", cwd: "/tmp" }),
+    );
+  });
+});
+
 function fakeAgentProcess(
   sessionId: string,
   sessionCapabilities: AgentProcess["sessionCapabilities"] = {},

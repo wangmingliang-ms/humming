@@ -1,5 +1,15 @@
 import type * as acp from "@agentclientprotocol/sdk/unstable";
 
+/** The ACP thought-level control owns reasoning effort independently of the model selector. */
+export function reasoningEffortConfigOption(
+  options: readonly acp.SessionConfigOption[] | null | undefined,
+) {
+  return options?.find(
+    (option): option is Extract<acp.SessionConfigOption, { type: "select" }> =>
+      option.category === "thought_level" && option.type === "select",
+  );
+}
+
 /** Legacy ACP model selector still exposed by agents such as Codex ACP. */
 export interface SessionModelState {
   readonly availableModels: readonly {

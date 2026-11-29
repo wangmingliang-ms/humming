@@ -1,4 +1,5 @@
 import type * as acp from "@agentclientprotocol/sdk/unstable";
+import { reasoningEffortConfigOption } from "../acp/session-capabilities.js";
 import type { LarkLogger } from "../logger/logger.js";
 import type { AgentStatus, LarkPresenter, SessionCardMeta } from "../presenter/presenter.js";
 import { HummingClient, PERMISSION_MODES, type PermissionMode } from "../acp/humming-client.js";
@@ -996,7 +997,14 @@ export class ChatRuntime {
         writeTextFile: (params) => client.writeTextFile(params),
         onSessionInfo: applySessionInfo,
         onMode: () => undefined,
-        onConfig: () => undefined,
+        onConfig: (update) => {
+          if (!stateRef) return;
+          stateRef.sessionCapabilities = {
+            ...stateRef.sessionCapabilities,
+            configOptions: update.configOptions,
+          };
+          this.activeResponse?.setProfile(metaProvider());
+        },
         onCommands: () => undefined,
         onUsage: () => undefined,
         onOutOfTurnUpdate: (update) => this.conversation.applyOutOfTurnUpdate(update),
@@ -1254,6 +1262,7 @@ export class ChatRuntime {
         const previousModelId = next.models?.currentModelId;
         try {
           await setSessionModel(state.agent.connection, state.agent.sessionId, controls.modelId);
+          next = { ...next, configOptions: state.sessionCapabilities.configOptions };
         } catch (err) {
           throw new ControlApplyError("Model", controls.modelId, formatAgentError(err));
         }
@@ -1886,8 +1895,9 @@ function sessionMetaFromSnapshot(snapshot: SessionCapabilitiesSnapshot): Session
   return {
     agent: displayAgent(snapshot.agent),
     mode: displayMode(snapshot),
-    model: displayModel(snapshot),
+    model: displayFooterModel(snapshot),
     permission: displayPermission(snapshot),
+    reasoningEffort: displayReasoningEffort(snapshot),
   };
 }
 
@@ -1923,6 +1933,19 @@ function displayPermission(snapshot: SessionCapabilitiesSnapshot): string {
   const explicit = permissionLikeConfigOptions(snapshot);
   if (explicit.length > 0) return explicit.join(" · ");
   return gatewayPermissionLabel(snapshot.gatewayPermissionMode);
+}
+
+function displayReasoningEffort(snapshot: SessionCapabilitiesSnapshot): string {
+  return reasoningEffortConfigOption(snapshot.configOptions)?.currentValue ?? "—";
+}
+
+function displayFooterModel(snapshot: SessionCapabilitiesSnapshot): string {
+  const model = snapshot.configOptions?.find(
+    (option) => option.category === "model" && option.type === "select",
+  );
+  if (model?.type === "select")
+    return findSelectOptionName(model.options, model.currentValue) ?? model.currentValue;
+  return displayModel(snapshot);
 }
 
 function permissionLikeConfigOptions(snapshot: SessionCapabilitiesSnapshot): string[] {

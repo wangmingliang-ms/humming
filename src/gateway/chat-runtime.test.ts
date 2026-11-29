@@ -722,6 +722,96 @@ describe("ChatRuntime finalizes when the agent connection closes mid-prompt", ()
     vi.restoreAllMocks();
   });
 
+  it("shows the thought-level control and reflects configured effort on the next Response", async () => {
+    const fake = makeFakeAgent();
+    const effort = {
+      id: "intensity",
+      name: "Thinking",
+      category: "thought_level" as const,
+      type: "select" as const,
+      currentValue: "medium",
+      options: [
+        { value: "medium", name: "Medium" },
+        { value: "high", name: "High" },
+      ],
+    };
+    const model = {
+      id: "base-model",
+      name: "Model",
+      category: "model" as const,
+      type: "select" as const,
+      currentValue: "gpt-6.1-sol",
+      options: [{ value: "gpt-6.1-sol", name: "GPT-6.1 Sol" }],
+    };
+    fake.agent.sessionCapabilities = {
+      ...fake.agent.sessionCapabilities,
+      configOptions: [model, effort],
+    };
+    const setConfig = vi.fn(async (params: acp.SetSessionConfigOptionRequest) => ({
+      configOptions: [model, { ...effort, currentValue: String(params.value) }],
+    }));
+    fake.agent.connection.setSessionConfigOption = setConfig;
+    spawnAgentMock.mockResolvedValue(fake.agent);
+    const presenter = recordingPresenter([]);
+    const send = vi.spyOn(presenter, "sendConversationCard");
+    const patch = vi.spyOn(presenter, "updateConversationCard");
+    const profiles = () =>
+      [...send.mock.calls, ...patch.mock.calls].map(([, view]) =>
+        "profile" in view ? view.profile : null,
+      );
+    const runtime = new ChatRuntime({ ...opts(), presenter, sessionStore: stubSessionStore() });
+    await runtime.enqueue({
+      prompt: [{ type: "text", text: "First" }],
+      messageId: "effort-a",
+      chatId: "oc_test",
+    });
+    await vi.waitFor(() =>
+      expect(profiles()).toContainEqual(expect.objectContaining({ reasoningEffort: "medium" })),
+    );
+    fake.resolvePrompt("end_turn");
+    await vi.waitFor(() => expect(runtime.processing).toBe(false));
+    await runtime.applyControls({ config: { intensity: { value: "high" } } });
+    expect(setConfig).toHaveBeenCalledWith({
+      sessionId: "sess_fake",
+      configId: "intensity",
+      value: "high",
+    });
+    await runtime.enqueue({
+      prompt: [{ type: "text", text: "Second" }],
+      messageId: "effort-b",
+      chatId: "oc_test",
+    });
+    await vi.waitFor(() =>
+      expect(profiles()).toContainEqual(
+        expect.objectContaining({ model: "GPT-6.1 Sol", reasoningEffort: "high" }),
+      ),
+    );
+    fake.resolvePrompt("end_turn");
+    await vi.waitFor(() => expect(runtime.processing).toBe(false));
+  });
+
+  it("does not mistake an unrelated setting for reasoning effort", async () => {
+    const fake = makeFakeAgent();
+    const presenter = recordingPresenter([]);
+    const patch = vi.spyOn(presenter, "updateConversationCard");
+    spawnAgentMock.mockResolvedValue(fake.agent);
+    const runtime = new ChatRuntime({ ...opts(), presenter, sessionStore: stubSessionStore() });
+    await runtime.enqueue({
+      prompt: [{ type: "text", text: "No effort control" }],
+      messageId: "effort-unavailable",
+      chatId: "oc_test",
+    });
+    await vi.waitFor(() =>
+      expect(
+        patch.mock.calls.some(
+          ([, view]) => "profile" in view && view.profile?.reasoningEffort === "—",
+        ),
+      ).toBe(true),
+    );
+    fake.resolvePrompt("end_turn");
+    await vi.waitFor(() => expect(runtime.processing).toBe(false));
+  });
+
   it("renders a non-cancellable final card after the connection closes", async () => {
     const states: RecordedConversationState[] = [];
     const notices: Array<{ title: string; body: string; template: string }> = [];

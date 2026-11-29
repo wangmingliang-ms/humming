@@ -75,6 +75,29 @@ function makePresenter(
 }
 
 describe("LarkCardPresenter card summary", () => {
+  it("accepts Agent-reported reasoning effort and replaces Permission in the footer", async () => {
+    const cards: CardWithConfig[] = [];
+    const presenter = makePresenter(cards);
+    expect(
+      await presenter.sendConversationCard("message", {
+        kind: "terminal",
+        header: "complete",
+        body: "content",
+        entries: [{ kind: "text", text: "Done" }],
+        route: { c: "chat" },
+        profile: {
+          agent: "codex",
+          mode: "Agent",
+          model: "GPT",
+          permission: "Auto approve",
+          reasoningEffort: "high",
+        },
+      }),
+    ).toBe("card_1");
+    expect(cards[0]?.body?.elements?.at(-1)?.content).toContain("Model: GPT [high]");
+    expect(JSON.stringify(cards[0])).not.toContain("Permission:");
+  });
+
   it("accepts asynchronous active snapshots and renders Cancel", async () => {
     const cards: CardWithConfig[] = [];
     const presenter = makePresenter(cards);

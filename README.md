@@ -196,6 +196,7 @@ command。
 | `/model` / `/model <id>`             | 查看或选择 Model；`/model auto` 清除显式覆盖                     |
 | `/mode` / `/mode <id>`               | 查看或选择 ACP Mode                                              |
 | `/permission` / `/permission <mode>` | 查看或设置权限策略                                               |
+| `/effort` / `/effort <value>`        | 查看或独立设置 Reasoning effort                                  |
 | `/profile`                           | 查看当前 topic profile                                           |
 | `/bind <path>`                       | 在 topic 设当前 override；在 chat 主会话设 chat 默认 repo        |
 | `/bind --chat <path>`                | 从 topic 显式设置 chat 默认 repo                                 |
@@ -204,6 +205,8 @@ command。
 | `/unbind --chat`                     | 从 topic 删除 chat 默认 repo                                     |
 | `/new`                               | 只重置当前 topic 的 ACP session，保留 repo binding               |
 | `/cancel`                            | 中断当前任务                                                     |
+
+回复底部将 Model 和 Reasoning effort 合并显示，例如 `Model: GPT-6.1 Sol [high]`。
 
 `/commands`、`/restart`、`/stop`、`/pwd`、`/unpin` 等别名也可使用。以 `/help` 显示的当前列表
 为准。

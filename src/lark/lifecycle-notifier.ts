@@ -1,7 +1,6 @@
 import process from "node:process";
 import type { PermissionMode } from "../acp/humming-client.js";
 import type { LarkLogger } from "../logger/logger.js";
-import { buildSessionProfileFooter } from "../presenter/profile-footer.js";
 import type { LarkHttpClient } from "./lark-http.js";
 
 const CARD_SCHEMA_V2 = "2.0";
@@ -232,12 +231,15 @@ function buildDefaultProfileFooter(
   profile: LifecycleDefaultProfile | undefined,
 ): object | null {
   if ((kind !== "started" && kind !== "restarted") || profile === undefined) return null;
-  return buildSessionProfileFooter({
-    agent: profile.agent,
-    mode: profile.mode ?? "",
-    model: profile.model ?? "",
-    permission: profile.permissionMode,
-  });
+  return {
+    tag: "markdown" as const,
+    content: `<font color="grey">${[
+      `Agent: ${profile.agent}`,
+      `Mode: ${profile.mode ?? ""}`,
+      `Model: ${profile.model ?? ""}`,
+      `Permission: ${profile.permissionMode}`,
+    ].join(" · ")}</font>`,
+  };
 }
 
 function dedupeChatIds(chatIds: readonly string[]): readonly string[] {

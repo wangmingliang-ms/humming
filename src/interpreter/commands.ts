@@ -6,7 +6,7 @@
  * parallel parser and dispatch tables.
  */
 
-export type ProfileCommandName = "agent" | "model" | "mode" | "permission";
+export type ProfileCommandName = "agent" | "model" | "mode" | "permission" | "effort";
 export type ProfilePermissionMode = "alwaysAsk" | "alwaysAllow" | "alwaysDeny";
 export type BindingCommandScope = "current" | "chat";
 
@@ -26,6 +26,8 @@ export type LarkCommand =
   | { readonly kind: "list-models" }
   | { readonly kind: "set-mode"; readonly mode: string }
   | { readonly kind: "list-modes" }
+  | { readonly kind: "set-effort"; readonly effort: string }
+  | { readonly kind: "list-efforts" }
   | { readonly kind: "set-permission"; readonly permissionMode: ProfilePermissionMode }
   | { readonly kind: "list-permissions" }
   | { readonly kind: "profile" };
@@ -46,6 +48,8 @@ export type SlashCommandContext = {
   listModels(): Promise<void>;
   setMode(mode: string): Promise<void>;
   listModes(): Promise<void>;
+  setEffort(effort: string): Promise<void>;
+  listEfforts(): Promise<void>;
   setPermission(permissionMode: ProfilePermissionMode): Promise<void>;
   listPermissions(): Promise<void>;
   profile(): Promise<void>;
@@ -210,6 +214,26 @@ const modeCommand: SlashCommand = {
   },
 };
 
+const effortCommand: SlashCommand = {
+  name: "effort",
+  tokens: ["/effort"],
+  group: "Discovery",
+  help: [
+    { syntax: "/effort", description: "查看当前 Agent 的 Reasoning effort 及可选值" },
+    { syntax: "/effort <value>", description: "独立设置当前 topic 的 Reasoning effort" },
+  ],
+  parse(input) {
+    const value = parseOptionalSingleArgument(input, this.tokens[0]);
+    if (value === null) return null;
+    return value === "" ? { kind: "list-efforts" } : { kind: "set-effort", effort: value };
+  },
+  async handle(context, command) {
+    if (command.kind === "list-efforts") return context.listEfforts();
+    if (command.kind === "set-effort") return context.setEffort(command.effort);
+    return rejectWrongCommand(this.name, command);
+  },
+};
+
 const permissionCommand: SlashCommand = {
   name: "permission",
   tokens: ["/permission"],
@@ -357,6 +381,7 @@ export const SLASH_COMMANDS: readonly SlashCommand[] = [
   agentCommand,
   modelCommand,
   modeCommand,
+  effortCommand,
   permissionCommand,
   profileCommand,
   bindCommand,
@@ -416,7 +441,7 @@ export class SlashCommandController {
         ...group.entries.map(renderCommandHelpEntry),
         "",
       ]),
-      "裸 /agent /model /mode /permission 只查询可选项，不会修改状态。",
+      "裸 /agent /model /mode /effort /permission 只查询可选项，不会修改状态。",
     ].join("\n");
   }
 

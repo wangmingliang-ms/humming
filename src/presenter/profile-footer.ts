@@ -6,8 +6,7 @@ export function buildSessionProfileFooter(profile: SessionCardMeta): object {
     content: `<font color="grey">${[
       `Agent: ${profile.agent}`,
       `Mode: ${profile.mode}`,
-      `Model: ${profile.model}`,
-      `Permission: ${profile.permission}`,
+      `Model: ${profile.model}${profile.reasoningEffort && profile.reasoningEffort !== "—" ? ` [${profile.reasoningEffort}]` : ""}`,
     ].join(" · ")}</font>`,
   };
 }

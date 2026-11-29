@@ -91,6 +91,15 @@ Global-scope flags exist on most commands (`--json`, `--home`, `--chat-id`, `--t
 
 ## Decision rules
 
+### Verify Gateway restarts
+
+- After `humming restart`, verify that exactly one Gateway is running for the same effective Humming home.
+- On Linux or WSL with user systemd, inspect both the transient `humming-gateway-<home-hash>.service` unit and the persistent `humming-gateway-<home-hash>-boot.service` unit. Compare `MainPID`, `ExecStart`, start time, and the expected build path.
+- If both units run for the same home, stop the confirmed older duplicate. Preserve the boot unit's enabled state unless the user explicitly asks to disable autostart.
+- Treat Gateways with different effective homes as intentional separate instances. Do not stop them only because more than one Humming process exists.
+- On hosts without user systemd, use the platform's process manager plus `humming status` to verify the single expected PID and build path.
+- Report a restart as successful only after the expected Gateway is reachable and no duplicate for the same home remains.
+
 ### Choose the capability source
 
 - Current Agent Model/Mode/Config change: use `humming session capabilities --json`.

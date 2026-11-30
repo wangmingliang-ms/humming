@@ -63,3 +63,65 @@ Read the target tail and use exact stable context before applying an append patc
 - **Notes**: Rebuilt the patch from the actual file tail.
 
 ---
+
+## [ERR-20261130-001] codex-global-update
+
+**Logged**: 2026-11-30T14:39:14Z
+**Priority**: high
+**Status**: resolved
+
+### Summary
+
+Updating the global Codex CLI while the active Codex session was still using it removed that session's sandbox helper.
+
+### Error
+
+`Failed to create unified exec process: No such file or directory (os error 2)`
+
+### Context
+
+- WSL global `@openai/codex` was upgraded in place during an active Humming Codex turn.
+- Sandboxed commands failed afterward because the old process referenced a replaced helper path.
+- Escalated commands still worked and a Humming restart loads the new installation.
+
+### Suggested Fix
+
+For future Codex CLI upgrades, arrange the final restart before replacing the active installation, or continue only through an execution path independent of that installation.
+
+### Resolution
+
+- **Resolved**: 2026-11-30T14:39:14Z
+- **Notes**: Completed verification with controlled escalated commands and scheduled a final Humming restart.
+
+---
+
+## [ERR-20261130-002] windows-npm-offline-update
+
+**Logged**: 2026-11-30T14:39:14Z
+**Priority**: medium
+**Status**: resolved
+
+### Summary
+
+Windows npm could not reliably use the official registry, and offline installs initially read stale scope metadata from the enterprise mirror.
+
+### Error
+
+`ERR_SSL_SSL/TLS_ALERT_HANDSHAKE_FAILURE`, followed by `ETARGET` for packages present only in newer official metadata.
+
+### Context
+
+- Online Windows npm requests repeatedly failed TLS handshakes.
+- WSL successfully populated the Windows cache with Windows x64 packages.
+- Offline commands still needed explicit official registry overrides for every scoped dependency.
+
+### Suggested Fix
+
+When preparing an offline Windows ACP update, pass official registry overrides for `@agentclientprotocol`, `@openai`, `@github`, `@anthropic-ai`, and `@modelcontextprotocol` during both cache preparation and Windows installation.
+
+### Resolution
+
+- **Resolved**: 2026-11-30T14:39:14Z
+- **Notes**: The scope-complete offline install succeeded, Windows Humming rebuilt, and all Agent capability probes passed.
+
+---

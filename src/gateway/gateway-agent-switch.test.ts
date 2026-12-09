@@ -4,8 +4,10 @@ import os from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type * as acp from "@agentclientprotocol/sdk/unstable";
+import type * as Lark from "@larksuiteoapi/node-sdk";
 import type { LifecycleTransaction } from "../../bin/lifecycle-coordinator.js";
 import { LarkGateway, type ResolvedAgentInvocation } from "./gateway.js";
+import { FileSessionStore } from "../session-store/file-session-store.js";
 import { slashCommandController, type SlashCommandInvocation } from "../interpreter/commands.js";
 import type {
   AgentProcess,
@@ -1148,6 +1150,99 @@ function fakeAgentProcess(
     getRecentStderr: () => [],
   };
 }
+
+describe("Feishu context on the first session message", () => {
+  it.each(["new", "bound"] as const)(
+    "appends context once to a %s session and keeps follow-ups plain after reopening the store",
+    async (kind) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "humming-feishu-context-"));
+      let store = new FileSessionStore(dir);
+      const prompt = vi.fn(async (_request: acp.PromptRequest) => ({
+        stopReason: "end_turn" as const,
+      }));
+      spawnAgentMock.mockImplementation(async () => {
+        const agent = fakeAgentProcess("sess_claude");
+        agent.connection.prompt = prompt;
+        return agent;
+      });
+      const send = async (gateway: LarkGateway, messageId: string, text: string) => {
+        const event = {
+          message: {
+            chat_type: "group",
+            message_type: "text",
+            content: JSON.stringify({ text }),
+          },
+        } as Lark.RawMessageEvent;
+        const ingress = gateway as unknown as {
+          http: {
+            getBotOpenId(): Promise<string>;
+            getUserName(id: string): Promise<string>;
+            getChatName(id: string): Promise<string>;
+            addMessageReaction(): Promise<null>;
+          };
+          routeMessage(
+            ...args: [Lark.RawMessageEvent, string, string, string, string]
+          ): Promise<void>;
+        };
+        ingress.http.getBotOpenId = async () => "ou_bot";
+        ingress.http.getUserName = async () => "Test & User";
+        ingress.http.getChatName = async () => "Test Group";
+        ingress.http.addMessageReaction = async () => null;
+        const count = prompt.mock.calls.length;
+        await ingress.routeMessage(event, "ou_user", messageId, "oc_A", "omt_1");
+        await vi.waitFor(() => {
+          expect(prompt).toHaveBeenCalledTimes(count + 1);
+          const runtime = (
+            gateway as unknown as { chats: Map<string, { processing: boolean }> }
+          ).chats.get("oc_A\u0000omt_1");
+          expect(runtime?.processing).toBe(false);
+        });
+        return prompt.mock.calls[count]?.[0].prompt;
+      };
+      const createGateway = () =>
+        makeGateway(
+          store,
+          recordingPresenter({
+            warnings: [],
+            warningResolutions: [],
+            notices: [],
+            commandResults: [],
+            noticeUpdates: [],
+          }),
+        );
+      try {
+        await store.init();
+        if (kind === "bound") {
+          await store.bindThreadSession(existingClaudeSession());
+          await store.close();
+          store = new FileSessionStore(dir);
+          await store.init();
+        }
+        const gateway = createGateway();
+        expect(await send(gateway, "om_first", "First message")).toEqual([
+          { type: "text", text: "First message" },
+          {
+            type: "text",
+            text: '<feishu-context scope="group" chatName="Test Group" chatId="oc_A" threadId="omt_1" userName="Test &amp; User" userId="ou_user" />',
+          },
+          { type: "text", text: expect.stringMatching(/^<humming-hint>/) },
+        ]);
+        expect(await send(gateway, "om_second", "  Second\nmessage\n")).toEqual([
+          { type: "text", text: "  Second\nmessage\n" },
+        ]);
+        await store.close();
+        store = new FileSessionStore(dir);
+        await store.init();
+        expect(await send(createGateway(), "om_resumed", "After resume")).toEqual([
+          { type: "text", text: "After resume" },
+        ]);
+      } finally {
+        await store.close();
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+});
 
 describe("LarkGateway topic Agent restart", () => {
   beforeEach(() => {

@@ -28,6 +28,8 @@ export interface SessionRecord {
    * must start a fresh ACP session instead of trying to resume this id.
    */
   profileOnly?: boolean;
+  /** The next Feishu prompt must introduce this session's chat context. */
+  feishuContextPending?: true;
   /** Human-readable title reported by the ACP agent for this session, if known. */
   label?: string;
   title?: string;
@@ -191,6 +193,7 @@ export interface SessionStore {
    * session selected from the agent's own session list. Implementations should
    * reject if that ACP session is already bound to another chat/thread so one
    * live agent session is not driven concurrently from multiple topics.
+   * A new binding must mark its Feishu context pending.
    */
   bindThreadSession(record: SessionRecord): Promise<SessionRecord>;
 

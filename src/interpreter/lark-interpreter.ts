@@ -206,8 +206,9 @@ export function interpretLarkMessage(
 
   if (message.message_type === "text") {
     const text = extractTextContent(message.content, message.mentions, opts.botOpenId);
-    if (!text) return { kind: "empty" };
-    const command = slashCommandController.resolve(text);
+    const trimmed = text.trim();
+    if (!trimmed) return { kind: "empty" };
+    const command = slashCommandController.resolve(trimmed);
     if (command) return { kind: "command", command };
     return { kind: "prompt", segments: [{ kind: "text", text }] };
   }
@@ -293,7 +294,7 @@ function extractTextContent(
       text = text.replaceAll(key, replacement);
     }
   }
-  return text.trim();
+  return text;
 }
 
 function parsePost(raw: string, messageId: string): PromptSegment[] {

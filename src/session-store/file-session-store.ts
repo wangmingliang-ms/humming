@@ -114,7 +114,7 @@ export class FileSessionStore implements SessionStore {
     const conflict = this.findSessionBindingConflict(record);
     if (conflict) throw new SessionAlreadyBoundError(conflict.chatId, conflict.threadId);
 
-    const replacement = { ...record };
+    const replacement: SessionRecord = { ...record, feishuContextPending: true };
     const withoutThreadOrSession = records.filter(
       (r) => r.threadId !== record.threadId && r.sessionId !== record.sessionId,
     );

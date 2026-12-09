@@ -116,6 +116,8 @@ export class SessionRestartTargetError extends Error {
 
 export interface PendingMessage {
   prompt: acp.ContentBlock[];
+  /** Feishu prompts can introduce their topic when the session still needs context. */
+  readonly feishuContext?: readonly acp.ContentBlock[];
   /** Message used as reply/card anchor for this prompt. */
   messageId: string;
   chatId: string;
@@ -172,6 +174,7 @@ interface ChatRuntimeState {
   sessionCapabilities: SessionCapabilitiesSnapshot;
   sessionTitle?: string;
   sessionUpdatedAt?: string;
+  feishuContextPending: boolean;
   queue: PendingMessage[];
   processing: boolean;
   lastActivity: number;
@@ -1029,14 +1032,17 @@ export class ChatRuntime {
     };
 
     let agent: AgentProcess;
+    let resumed = false;
     try {
       if (strictSessionId !== undefined) {
         this.logger.info({ previousSessionId: strictSessionId }, "attempting strict resume");
         agent = await spawnAndStrictlyResumeAgent(spawnOpts, strictSessionId);
+        resumed = true;
       } else if (latest && !latest.profileOnly) {
         this.logger.info({ previousSessionId: latest.sessionId }, "attempting resume");
         const result = await spawnAndResumeAgent(spawnOpts, latest.sessionId);
         agent = result.agent;
+        resumed = result.resumed;
       } else {
         agent = await spawnAgent(spawnOpts);
       }
@@ -1052,13 +1058,14 @@ export class ChatRuntime {
     }
 
     try {
-      await this.persistSession(agent.sessionId);
+      const feishuContextPending = !resumed || latest?.feishuContextPending === true;
 
       const persistedTitle = sanitizeSessionTitle(latest?.title);
       const state: ChatRuntimeState = {
         client,
         router,
         agent,
+        feishuContextPending,
         sessionCapabilities: this.buildCapabilitiesSnapshot(agent, client),
         ...(persistedTitle !== undefined ? { sessionTitle: persistedTitle } : {}),
         ...(latest?.sessionUpdatedAt !== undefined
@@ -1070,6 +1077,7 @@ export class ChatRuntime {
         lastMessageId: firstMessage.messageId,
       };
       stateRef = state;
+      await this.persistSession(agent.sessionId, undefined, state);
 
       if (latest?.controls) {
         const { controls, ignored } = filterSessionControls(
@@ -1097,7 +1105,7 @@ export class ChatRuntime {
             if (controls.gatewayPermissionMode !== undefined) {
               state.client.setPermissionMode(controls.gatewayPermissionMode);
             }
-            await this.persistSession(agent.sessionId, controls);
+            await this.persistSession(agent.sessionId, controls, state);
           } catch (err) {
             ignored.push({
               kind: "Apply",
@@ -1106,7 +1114,7 @@ export class ChatRuntime {
             });
           }
         } else if (this.opts.persistInheritedControls) {
-          await this.persistSession(agent.sessionId, controls);
+          await this.persistSession(agent.sessionId, controls, state);
         }
         if (ignored.length > 0) {
           await this.notifyInheritedControlsIgnored(firstMessage.messageId, ignored);
@@ -1708,16 +1716,25 @@ export class ChatRuntime {
     state: ChatRuntimeState,
     pending: PendingMessage,
   ): Promise<Awaited<ReturnType<typeof state.agent.connection.prompt>>> {
+    const context = state.feishuContextPending ? pending.feishuContext : undefined;
     const disconnected = state.agent.connection.closed.then(() => {
       throw new AgentDisconnectedError();
     });
-    return Promise.race([
+    const result = await Promise.race([
       state.agent.connection.prompt({
         sessionId: state.agent.sessionId,
-        prompt: pending.prompt,
+        // Keep user text first so the Agent can use it as the session title.
+        prompt: context === undefined ? pending.prompt : [...pending.prompt, ...context],
       }),
       disconnected,
     ]);
+    if (context !== undefined) {
+      state.feishuContextPending = false;
+      if (this.state === state && !this.aborted) {
+        await this.persistSession(state.agent.sessionId);
+      }
+    }
+    return result;
   }
 
   private async handlePromptError(
@@ -1831,18 +1848,21 @@ export class ChatRuntime {
   private async persistSession(
     sessionId: string,
     controls?: SessionControlPatch,
+    liveState = this.state?.agent.sessionId === sessionId ? this.state : null,
   ): Promise<boolean> {
     const now = Date.now();
     try {
       const latest = await this.opts.sessionStore.getLatest(this.opts.chatId, this.opts.threadId);
       const previous = latest?.sessionId === sessionId || latest?.profileOnly ? latest : null;
-      const liveState = this.state?.agent.sessionId === sessionId ? this.state : null;
       const title = sanitizeSessionTitle(liveState?.sessionTitle ?? previous?.title);
       const sessionUpdatedAt = liveState?.sessionUpdatedAt ?? previous?.sessionUpdatedAt;
       await this.opts.sessionStore.save({
         chatId: this.opts.chatId,
         threadId: this.opts.threadId,
         sessionId,
+        ...((liveState?.feishuContextPending ?? previous?.feishuContextPending)
+          ? { feishuContextPending: true }
+          : {}),
         ...(title !== undefined ? { title } : {}),
         ...(sessionUpdatedAt !== undefined ? { sessionUpdatedAt } : {}),
         ...(this.opts.agentLabel !== undefined ? { agentLabel: this.opts.agentLabel } : {}),

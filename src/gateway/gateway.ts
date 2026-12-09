@@ -2934,23 +2934,18 @@ export class LarkGateway {
       return;
     }
 
-    // Keep the user's message as the first prompt block. Several ACP agents
-    // derive their session title from the first user text; if humming prepends
-    // routing metadata, the title becomes "[scope=group ...]" instead of the
-    // user's actual request. Durable operating instructions live in
-    // ~/.humming/AGENTS.md and ~/.humming/CLAUDE.md, so append the lightweight
-    // metadata (machine-readable) and the control hint after the user content.
-    prompt.push({
-      type: "text",
-      text: renderMessageMetadata({ isGroup, chatName, chatId, threadId, userName, userId }),
-    });
-    prompt.push({ type: "text", text: renderInlineControlHint() });
-
     const pending: PendingMessage = {
       prompt,
       messageId,
       chatId,
       response,
+      feishuContext: [
+        {
+          type: "text",
+          text: renderMessageMetadata({ isGroup, chatName, chatId, threadId, userName, userId }),
+        },
+        { type: "text", text: renderInlineControlHint() },
+      ],
     };
     try {
       await runtime.enqueue(pending);
@@ -3966,7 +3961,7 @@ interface MessageMetadataInput {
 }
 
 /**
- * Machine-readable routing metadata prepended to each forwarded message as a
+ * Machine-readable routing metadata appended to the first Feishu prompt as a
  * single self-closing XML element. Carries every identifier the Agent might
  * need (chat/thread/user) so the control hint can stay id-free and purely
  * advisory. Attribute values are XML-escaped.

@@ -1764,14 +1764,85 @@ export class LarkGateway {
     record: SessionRecord,
     noticeMessageId?: string | null,
   ): Promise<{ readonly bound: true; readonly sessionId: string; readonly title?: string }> {
+    const { chatId, threadId } = record;
+    const key = runtimeKey(chatId, threadId);
+    const bindingResetGeneration = this.bindingResetGenerations.get(key) ?? 0;
+    if (this.topicRestarts.has(key)) throw new Error("当前 topic 正在恢复 session，请稍后重试。");
+    const operation = this.withPendingConfigurationLock(chatId, threadId, () =>
+      this.openBoundSession(record, bindingResetGeneration, noticeMessageId),
+    );
+    const opening = operation.then(({ runtime }) => runtime);
+    this.topicRestarts.set(key, opening);
+    try {
+      await opening;
+      const { saved } = await operation;
+      return {
+        bound: true,
+        sessionId: saved.sessionId,
+        ...(saved.title !== undefined ? { title: saved.title } : {}),
+      };
+    } finally {
+      if (this.topicRestarts.get(key) === opening) this.topicRestarts.delete(key);
+    }
+  }
+
+  private async openBoundSession(
+    record: SessionRecord,
+    bindingResetGeneration: number,
+    noticeMessageId?: string | null,
+  ): Promise<{ runtime: ChatRuntime; saved: SessionRecord }> {
+    if (!this.acceptsIngress()) throw new Error("gateway lifecycle is quiescing");
+    if (!path.isAbsolute(record.cwd)) throw new Error("Agent session cwd must be absolute");
+    const unavailable = describeUnavailableCwd(record.cwd);
+    if (unavailable) throw new Error(unavailable);
     const key = runtimeKey(record.chatId, record.threadId);
     const runtime = this.chats.get(key);
+    if (runtime?.processing) throw new Error("当前 topic 正在处理消息，请在回复结束后重试。");
     const replyTo = noticeMessageId ?? runtime?.lastMessageId ?? null;
     const previous = await this.sessionStore.getLatest(record.chatId, record.threadId);
+    if (previous?.pendingConfiguration)
+      throw new Error("当前 topic 还有待应用的配置，请稍后重试。");
+    if (
+      runtime &&
+      previous &&
+      !previous.profileOnly &&
+      runtime.activeSessionId === record.sessionId &&
+      previous.sessionId === record.sessionId &&
+      previous.cwd === record.cwd &&
+      sameAgentInvocationRecord(previous, record)
+    ) {
+      return { runtime, saved: previous };
+    }
+    const target: SessionRecord = {
+      ...record,
+      openedSession: true,
+      feishuContextPending: true,
+    };
+    const binding = sessionRecordToEffectiveBinding(target, true, false);
+    const candidate = this.createRuntime(record.chatId, record.threadId, binding, binding, false);
     let saved: SessionRecord;
     try {
-      saved = await this.sessionStore.bindThreadSession(record);
+      await this.sessionStore.assertSessionBindable(target);
+      await candidate.startStrictResume(record.sessionId, replyTo ?? record.chatId, target);
+      if (!this.acceptsIngress()) throw new Error("gateway lifecycle is quiescing");
+      if (
+        !isDeepStrictEqual(
+          await this.sessionStore.getLatest(record.chatId, record.threadId),
+          previous,
+        ) ||
+        this.chats.get(key) !== runtime ||
+        (this.bindingResetGenerations.get(key) ?? 0) !== bindingResetGeneration ||
+        runtime?.processing
+      ) {
+        throw new Error("恢复期间当前 topic 已变动，请重试绑定。");
+      }
+      saved = await this.sessionStore.bindThreadSession(target);
     } catch (err) {
+      await candidate
+        .shutdown(null)
+        .catch((shutdownError) =>
+          this.logger.warn({ err: shutdownError }, "unbound candidate runtime shutdown failed"),
+        );
       if (err instanceof SessionAlreadyBoundError) {
         const notice = buildSessionBindRejectedNotice(record);
         if (replyTo) {
@@ -1788,11 +1859,13 @@ export class LarkGateway {
             );
         }
       }
-      throw err;
+      throw new Error(formatBootstrapError(err), { cause: err });
     }
+    this.chats.set(key, candidate);
     if (runtime) {
-      await runtime.supersede();
-      this.chats.delete(key);
+      await runtime
+        .shutdown(null)
+        .catch((err) => this.logger.warn({ err }, "previous runtime shutdown failed"));
     }
     if (replyTo) {
       await this.presenter
@@ -1803,11 +1876,7 @@ export class LarkGateway {
         .sendNoticeCard(record.chatId, buildSessionBoundNotice(saved, previous))
         .catch((err) => this.logger.warn({ err }, "session bind notice failed"));
     }
-    return {
-      bound: true,
-      sessionId: saved.sessionId,
-      ...(saved.title !== undefined ? { title: saved.title } : {}),
-    };
+    return { runtime: candidate, saved };
   }
 
   // ----- WS event handlers ------------------------------------------------
@@ -2026,8 +2095,10 @@ export class LarkGateway {
     messageId: string,
   ): Promise<void> {
     this.logger.info({ chatId, threadId }, "new session command");
-    await this.teardownThread(chatId, threadId);
-    await this.clearThreadSessions(chatId, threadId);
+    await this.withPendingConfigurationLock(chatId, threadId, async () => {
+      await this.teardownThread(chatId, threadId);
+      await this.clearThreadSessions(chatId, threadId);
+    });
     await this.presenter.replyNoticeCard(messageId, COMMAND_NOTICES.new);
   }
 
@@ -2856,12 +2927,16 @@ export class LarkGateway {
       await this.rejectQuiescingIngress(messageId);
       return;
     }
-    const binding = await this.resolveBinding(chatId, threadId);
+    const key = runtimeKey(chatId, threadId);
+    let pendingRestart = this.topicRestarts.get(key);
+    const binding =
+      pendingRestart === undefined ? await this.resolveBinding(chatId, threadId) : null;
+    pendingRestart ??= this.topicRestarts.get(key);
     if (!this.acceptsIngress()) {
       await this.rejectQuiescingIngress(messageId);
       return;
     }
-    if (!binding) {
+    if (pendingRestart === undefined && binding === null) {
       admit();
       this.logger.info({ chatId }, "message in unbound chat — reception disabled, prompting /bind");
       await this.presenter.replyNoticeCard(messageId, {
@@ -2871,17 +2946,9 @@ export class LarkGateway {
       });
       return;
     }
-    if (binding.fallbackFrom) {
-      await this.notifyUnavailableBindingFallback(messageId, binding.fallbackFrom);
-    }
-
     const isGroup = event.message.chat_type === CHAT_TYPE_GROUP;
-    const key = runtimeKey(chatId, threadId);
-    const pendingRestart = this.topicRestarts.get(key);
     let runtime: ChatRuntime;
-    if (pendingRestart === undefined) {
-      runtime = await this.acquireRuntime(chatId, threadId, binding);
-    } else {
+    if (pendingRestart !== undefined) {
       try {
         runtime = await pendingRestart;
       } catch (err) {
@@ -2897,6 +2964,14 @@ export class LarkGateway {
         });
         return;
       }
+    } else if (binding !== null) {
+      if (binding.fallbackFrom) {
+        await this.notifyUnavailableBindingFallback(messageId, binding.fallbackFrom);
+      }
+      runtime = await this.acquireRuntime(chatId, threadId, binding);
+    } else {
+      admit();
+      return;
     }
     if (!this.acceptsIngress()) {
       await this.rejectQuiescingIngress(messageId);
@@ -2985,6 +3060,8 @@ export class LarkGateway {
     threadId: string | null,
   ): Promise<EffectiveBinding | null> {
     this.refreshRuntimeDefaultsFromSettings();
+    const opened = await this.sessionStore.getLatest(chatId, threadId);
+    if (opened?.openedSession) return sessionRecordToEffectiveBinding(opened, true, false);
     const stored = await this.bindingStore.get(chatId);
     const topicCwd = threadId === null ? undefined : stored?.topics?.[threadId]?.cwd;
     const explicitCwd = effectiveRepositoryCwd(stored, threadId, undefined, undefined);
@@ -3202,13 +3279,31 @@ export class LarkGateway {
       );
     }
 
+    const runtime = this.createRuntime(
+      chatId,
+      threadId,
+      effective,
+      currentBinding,
+      usesGlobalDefaults,
+    );
+    this.chats.set(key, runtime);
+    return runtime;
+  }
+
+  private createRuntime(
+    chatId: string,
+    threadId: string | null,
+    effective: EffectiveBinding,
+    currentBinding: EffectiveBinding,
+    usesGlobalDefaults: boolean,
+  ): ChatRuntime {
     // Inject the chat id + settings path so the agent can bind this chat by
     // editing settings.json. In the reception area also drop instruction files
     // that explain how (the agent reads AGENTS.md / CLAUDE.md on start).
     const injectedEnv = this.buildAgentEnv(chatId, threadId, effective);
     if (effective.reception) this.writeBindInstructions(effective.cwd, chatId);
 
-    const runtime = new ChatRuntime({
+    return new ChatRuntime({
       chatId,
       threadId,
       agentCommand: effective.command,
@@ -3246,8 +3341,6 @@ export class LarkGateway {
       sessionStore: this.sessionStore,
       logger: this.logger,
     });
-    this.chats.set(key, runtime);
-    return runtime;
   }
 
   /**
@@ -3267,6 +3360,13 @@ export class LarkGateway {
     if (!binding.fallbackFrom) {
       const pinned = await this.sessionStore.getLatest(chatId, threadId);
       if (pinned) {
+        if (pinned.openedSession) {
+          return {
+            effective: sessionRecordToEffectiveBinding(pinned, true, false),
+            inherited: null,
+            usesGlobalDefaults: false,
+          };
+        }
         let matchesBinding = false;
         try {
           matchesBinding = !hasEffectiveCwdChanged(pinned.cwd, binding.cwd);
@@ -4046,7 +4146,7 @@ function buildSessionBoundNotice(
   const beforeAgent = before ? (before.agentLabel ?? before.agentCommand) : "未绑定";
   const beforeRepo = before?.cwd ?? "未绑定";
   const lines = [
-    `已将当前 topic 绑定到已有 session。`,
+    `已恢复已有 session，可以在当前 topic 继续聊天。`,
     "",
     `**修改明细**`,
     `• Title：${beforeTitle} → ${title}`,

@@ -348,32 +348,20 @@ humming session send --message-file /absolute/path/to/task.md
 
 ### 绑定已有 Agent Session
 
-当前 topic 与目标 session 已在同一 effective cwd 时：
+已知 session ID 时，可以直接打开该 session：
 
 ```bash
-humming session list --agent claude --json
 humming session bind --agent claude --session-id <session-id>
 ```
 
-目标 session 必须属于当前 binding scope 的 effective cwd，而且不能已被另一个 topic 占用。
-
-如果 chat 默认绑定仓库 A，而要把当前 topic 绑定到仓库 B 中的已有 session，可以用一个自然语言请求让
-Agent 顺序完成整个编排。内部操作为：
+不知道 ID 时，可以先查询目标仓库或 worktree：
 
 ```bash
-# session 未明确时，只查询 B 中的候选，不改变当前 binding
-humming session list --agent claude --cwd /absolute/path/to/B --json
-
-# 把当前 topic override 设置为 B，并切换到目标 Agent
-humming session configure --agent claude --cwd /absolute/path/to/B
-
-# 把 B 中选定的 session 绑定到当前 topic
-humming session bind --agent claude --session-id <session-id>
+humming session list --agent claude --cwd /absolute/path/to/worktree --json
+humming session bind --agent claude --session-id <session-id> --cwd /absolute/path/to/worktree
 ```
 
-`session bind` 本身仍不接受 `--cwd`，也不会隐式改变 repo。上述 configure-then-bind 是顺序编排而非
-原子事务：如果 topic 已成功切到 B、但 session 绑定失败，B override 会保留，Agent 必须准确报告失败；
-除非用户明确要求，否则不会自动回滚到 A。
+Gateway 会用 Agent 返回的工作目录恢复目标 session。恢复成功后，当前 topic 可以继续这段对话。若目标 session 已被其他 topic 占用，或 Agent 拒绝恢复，绑定会报错并保留原会话。
 
 ## 配置
 
@@ -450,8 +438,7 @@ humming session bind --agent claude --session-id <session-id>
 ```
 
 `session configure --agent <agent> --cwd <path>` 会显式更新当前 binding scope 并切换 Agent；
-`--cwd` 只能与 `--agent` 一起用于 `session configure`。`session bind` 不接受 `--cwd`，只绑定当前
-scope 中已有的 Agent session。
+`session bind --cwd <path>` 只筛选待打开的 session。打开后使用 session 原来的目录，`/new` 后重新使用 repo 绑定。
 
 配置优先级：
 

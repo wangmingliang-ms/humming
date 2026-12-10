@@ -3,7 +3,8 @@
  *
  * Same black-box approach as binding-routing.test.ts: a recording presenter, a
  * spy resolver, real temp-dir stores, and a narrow typed view of the private
- * routing methods. No Lark credentials, no real agent.
+ * routing methods. The bind test restores a session over stdio with the mock
+ * Agent. No Lark credentials or model requests are needed.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import fs from "node:fs";
@@ -1161,10 +1162,10 @@ describe("session bind conflicts", () => {
         {
           chatId: "oc_x",
           threadId: "th_new",
-          sessionId: "s_desktop",
+          sessionId: "mock_existing_session",
           title: "Desktop task",
-          agentCommand: CLAUDE.command,
-          agentArgs: [...CLAUDE.args],
+          agentCommand: process.execPath,
+          agentArgs: [path.resolve("dist/bin/mock-agent.js")],
           agentLabel: CLAUDE.label,
           cwd: repoA,
           createdAt: 2,
@@ -1174,7 +1175,22 @@ describe("session bind conflicts", () => {
       ),
     ).resolves.toMatchObject({ bound: true });
 
-    const body = presenter.notices.at(-1)?.body ?? "";
+    expect(await sessionStore.getLatest("oc_x", "th_new")).toMatchObject({
+      sessionId: "mock_existing_session",
+      cwd: repoA,
+      openedSession: true,
+    });
+
+    await b.routeMessage(
+      textEvent("/restart", "oc_x", "th_new", "om_restart"),
+      "ou_user",
+      "om_restart",
+      "oc_x",
+      "th_new",
+    );
+    expect(presenter.notices.at(-1)?.title).toBe("✅ Agent 已重启");
+
+    const body = presenter.notices.find((notice) => notice.title === "✅ 已绑定 session")?.body ?? "";
     expect(body).toContain(
       "**修改明细**\n• Title：未绑定 → Desktop task\n• Agent：未绑定 → claude\n• Repo：未绑定 → ",
     );

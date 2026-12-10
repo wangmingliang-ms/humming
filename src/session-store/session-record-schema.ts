@@ -62,6 +62,7 @@ export const sessionRecordSchema: z.ZodType<SessionRecord> = z.object({
   sessionId: z.string(),
   profileOnly: z.boolean().optional(),
   feishuContextPending: z.literal(true).optional(),
+  openedSession: z.literal(true).optional(),
   label: z.string().optional(),
   title: z.string().optional(),
   sessionUpdatedAt: z.string().optional(),

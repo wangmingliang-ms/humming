@@ -111,8 +111,7 @@ export class FileSessionStore implements SessionStore {
       records = [];
       this.data.set(record.chatId, records);
     }
-    const conflict = this.findSessionBindingConflict(record);
-    if (conflict) throw new SessionAlreadyBoundError(conflict.chatId, conflict.threadId);
+    this.checkSessionBinding(record);
 
     const replacement: SessionRecord = { ...record, feishuContextPending: true };
     const withoutThreadOrSession = records.filter(
@@ -124,7 +123,11 @@ export class FileSessionStore implements SessionStore {
     return replacement;
   }
 
-  private findSessionBindingConflict(record: SessionRecord): SessionRecord | null {
+  async assertSessionBindable(record: SessionRecord): Promise<void> {
+    this.checkSessionBinding(record);
+  }
+
+  private checkSessionBinding(record: SessionRecord): void {
     for (const records of this.data.values()) {
       const conflict = records.find(
         (r) =>
@@ -133,9 +136,8 @@ export class FileSessionStore implements SessionStore {
           sameAgentInvocation(r, record) &&
           (r.chatId !== record.chatId || r.threadId !== record.threadId),
       );
-      if (conflict) return conflict;
+      if (conflict) throw new SessionAlreadyBoundError(conflict.chatId, conflict.threadId);
     }
-    return null;
   }
 
   async setControls(

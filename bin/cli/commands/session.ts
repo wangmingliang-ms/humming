@@ -4,7 +4,8 @@
  */
 import { Command } from "commander";
 import path from "node:path";
-import { FileSessionStore, hasSessionControls, listAgentSessions } from "../../../src/index.js";
+import { hasSessionControls, listAgentSessions } from "../../../src/index.js";
+import { DEFAULT_AGENT } from "../config/load.js";
 import type {
   PendingSessionMessage,
   PendingTargetAgent,
@@ -66,6 +67,7 @@ interface SessionListCliOptions extends ChatScopeCliOptions {
 
 interface SessionBindCliOptions extends ChatScopeCliOptions {
   readonly agent?: string;
+  readonly cwd?: string;
   readonly sessionId: string;
 }
 
@@ -129,6 +131,7 @@ export function registerSessionCommand(program: Command): void {
     .command("bind")
     .description("bind the current Topic Session to an existing Agent session");
   addAgentOption(bind, { required: false });
+  addCwdOption(bind);
   addChatIdOption(bind);
   addThreadIdOption(bind);
   addSessionIdOption(bind);
@@ -237,15 +240,18 @@ async function runSessionList(globals: GlobalOptions & SessionListCliOptions): P
 async function runSessionBind(globals: GlobalOptions & SessionBindCliOptions): Promise<void> {
   const base = loadCliBase(globals);
   const { chatId, threadId } = resolveRequiredChatScope(globals, "session bind");
-  const target = resolveSessionRepoTarget(base, {
-    ...(globals.agent !== undefined ? { agent: globals.agent } : {}),
+  const target = resolveAgentProbeTarget(base, {
+    agent: globals.agent ?? base.file.runtime.agent ?? DEFAULT_AGENT,
+    cwd: globals.cwd ?? base.homeDir,
     chatId,
     threadId,
   });
   const result = await listAgentSessions({
     command: target.invocation.command,
     args: [...target.invocation.args],
-    cwd: target.cwd,
+    ...(globals.cwd !== undefined ? { cwd: target.cwd } : {}),
+    launchCwd: target.cwd,
+    sessionId: globals.sessionId,
     ...(target.invocation.env ? { env: { ...target.invocation.env } } : {}),
     logger: SILENT_LOGGER,
   });
@@ -255,11 +261,9 @@ async function runSessionBind(globals: GlobalOptions & SessionBindCliOptions): P
     );
   }
   const found = result.sessions.find((s) => s.sessionId === globals.sessionId);
-  if (!found)
-    throw new CliError("session-id was not found in the current chat repo for this agent");
-  if (path.resolve(found.cwd) !== path.resolve(target.cwd)) {
+  if (!found || (globals.cwd !== undefined && path.resolve(found.cwd) !== target.cwd)) {
     throw new CliError(
-      `refusing to bind a session outside the current chat repo: session cwd=${found.cwd}, current repo=${target.cwd}`,
+      "session-id was not found for this Agent; check --agent or pass the session's --cwd",
     );
   }
 
@@ -274,25 +278,12 @@ async function runSessionBind(globals: GlobalOptions & SessionBindCliOptions): P
     agentArgs: [...target.invocation.args],
     ...(target.invocation.env ? { agentEnv: { ...target.invocation.env } } : {}),
     ...(target.invocation.label !== undefined ? { agentLabel: target.invocation.label } : {}),
-    cwd: target.cwd,
+    cwd: found.cwd,
     createdAt: now,
     updatedAt: now,
   };
 
-  let result2: unknown;
-  try {
-    result2 = await callGatewayControl(base.homeDir, { method: "bindSession", params: { record } });
-  } catch {
-    const store = new FileSessionStore(base.dataDir);
-    await store.init();
-    try {
-      await store.bindThreadSession(record);
-    } finally {
-      await store.close();
-    }
-    result2 = { bound: true, sessionId: record.sessionId };
-  }
-  printJson(result2);
+  printJson(await callGatewayControl(base.homeDir, { method: "bindSession", params: { record } }));
 }
 
 async function runSessionConfigure(

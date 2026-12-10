@@ -322,16 +322,9 @@ humming session list --agent claude --cwd /repo
 humming session bind --agent claude --session-id sess_123
 ```
 
-All values remain named options. Binding must continue to verify that the selected Agent Session
-belongs to the current binding scope's effective repository and must not implicitly change the
-repository binding. A topic override may therefore use a different repository from its chat default.
+Binding finds the exact session ID in the selected Agent's list. By default it searches across working directories. An optional `--cwd` filters the search. The selected Agent defaults to `runtime.agent` or the built-in default.
 
-When an Agent handles one natural-language request to bind the current topic to an existing Session
-in another repository, it may orchestrate the existing commands in order: query candidates with
-`session list --cwd <repo>` when needed, set the topic repository with
-`session configure --agent <agent> --cwd <repo>`, then call `session bind`. This sequence is not an
-atomic CLI transaction. If configure succeeds and bind fails, the new topic repository binding
-remains and the Agent must report the bind failure instead of silently rolling back.
+The running Gateway opens the session in its original directory using ACP v1 `session/resume`, or `session/load` when required. It replaces the topic's current session only after that operation succeeds. The same session cannot be bound to another topic. The opened session uses its original directory on later restores. Repository bindings still determine the directory for a new session after `/new`.
 
 ## 12. State and invariants
 

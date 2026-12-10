@@ -28,6 +28,8 @@ export interface SessionRecord {
    * must start a fresh ACP session instead of trying to resume this id.
    */
   profileOnly?: boolean;
+  /** An explicitly opened ACP session uses its original cwd until reset. */
+  openedSession?: true;
   /** The next Feishu prompt must introduce this session's chat context. */
   feishuContextPending?: true;
   /** Human-readable title reported by the ACP agent for this session, if known. */
@@ -187,6 +189,9 @@ export interface SessionStore {
 
   /** Upsert a record (key: `chatId` + `sessionId`). */
   save(record: SessionRecord): Promise<void>;
+
+  /** Reject before opening an ACP session owned by another topic. */
+  assertSessionBindable(record: SessionRecord): Promise<void>;
 
   /**
    * Replace the current session for one chat/thread with an existing ACP

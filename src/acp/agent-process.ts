@@ -73,6 +73,10 @@ export interface ListAgentSessionsOptions {
   command: string;
   args: string[];
   cwd?: string;
+  /** Where to start the listing process when the session query is unfiltered. */
+  launchCwd?: string;
+  /** Stop listing once the requested session is found. */
+  sessionId?: string;
   env?: Record<string, string>;
   logger: LarkLogger;
 }
@@ -334,7 +338,7 @@ export async function listAgentSessions(
   const { proc, connection, initResult } = await spawnAndInit({
     command: opts.command,
     args: opts.args,
-    cwd: opts.cwd ?? process.cwd(),
+    cwd: opts.launchCwd ?? opts.cwd ?? process.cwd(),
     env: opts.env,
     client,
     logger: opts.logger,
@@ -352,6 +356,7 @@ export async function listAgentSessions(
         ...(cursor !== undefined && cursor !== null ? { cursor } : {}),
       });
       for (const s of response.sessions) {
+        if (opts.sessionId !== undefined && s.sessionId !== opts.sessionId) continue;
         sessions.push({
           sessionId: s.sessionId,
           cwd: s.cwd,
@@ -359,6 +364,7 @@ export async function listAgentSessions(
           ...(s.updatedAt !== undefined && s.updatedAt !== null ? { updatedAt: s.updatedAt } : {}),
         });
       }
+      if (opts.sessionId !== undefined && sessions.length > 0) break;
       cursor = response.nextCursor;
     } while (cursor !== undefined && cursor !== null && cursor.length > 0);
 

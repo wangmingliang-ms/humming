@@ -327,6 +327,10 @@ export class ChatRuntime {
     return this.state?.lastMessageId ?? null;
   }
 
+  get activeSessionId(): string | null {
+    return this.state?.agent.sessionId ?? null;
+  }
+
   /**
    * Enqueue a Lark message; spawns the agent on first call.
    *
@@ -367,7 +371,11 @@ export class ChatRuntime {
    * existing Sessions.
    * @throws {AgentSessionResumeError} when restoring the Session fails.
    */
-  async startStrictResume(sessionId: string, messageId: string): Promise<void> {
+  async startStrictResume(
+    sessionId: string,
+    messageId: string,
+    bindingTarget?: SessionRecord,
+  ): Promise<void> {
     if (this.state !== null || this.bootstrapPromise !== null) {
       throw new Error("runtime has already started");
     }
@@ -383,6 +391,7 @@ export class ChatRuntime {
         chatId: this.opts.chatId,
       },
       sessionId,
+      bindingTarget,
     );
     this.bootstrapPromise = bootstrap;
 
@@ -941,12 +950,15 @@ export class ChatRuntime {
   private async bootstrap(
     firstMessage: PendingMessage,
     strictSessionId?: string,
+    bindingTarget?: SessionRecord,
   ): Promise<ChatRuntimeState> {
     this.logger.info("creating chat runtime");
 
-    const latest = this.opts.ignoreStoredSession
-      ? null
-      : await this.opts.sessionStore.getLatest(this.opts.chatId, this.opts.threadId);
+    const latest =
+      bindingTarget ??
+      (this.opts.ignoreStoredSession
+        ? null
+        : await this.opts.sessionStore.getLatest(this.opts.chatId, this.opts.threadId));
     if (
       strictSessionId !== undefined &&
       (latest === null || latest.profileOnly === true || latest.sessionId !== strictSessionId)
@@ -1034,9 +1046,11 @@ export class ChatRuntime {
     let agent: AgentProcess;
     let resumed = false;
     try {
-      if (strictSessionId !== undefined) {
-        this.logger.info({ previousSessionId: strictSessionId }, "attempting strict resume");
-        agent = await spawnAndStrictlyResumeAgent(spawnOpts, strictSessionId);
+      const strictTarget =
+        strictSessionId ?? (latest?.openedSession ? latest.sessionId : undefined);
+      if (strictTarget !== undefined) {
+        this.logger.info({ previousSessionId: strictTarget }, "attempting strict resume");
+        agent = await spawnAndStrictlyResumeAgent(spawnOpts, strictTarget);
         resumed = true;
       } else if (latest && !latest.profileOnly) {
         this.logger.info({ previousSessionId: latest.sessionId }, "attempting resume");
@@ -1077,7 +1091,7 @@ export class ChatRuntime {
         lastMessageId: firstMessage.messageId,
       };
       stateRef = state;
-      await this.persistSession(agent.sessionId, undefined, state);
+      if (bindingTarget === undefined) await this.persistSession(agent.sessionId, undefined, state);
 
       if (latest?.controls) {
         const { controls, ignored } = filterSessionControls(
@@ -1860,6 +1874,8 @@ export class ChatRuntime {
         chatId: this.opts.chatId,
         threadId: this.opts.threadId,
         sessionId,
+        ...(previous?.openedSession ? { openedSession: true } : {}),
+        ...(previous?.openedSession && previous.agentEnv ? { agentEnv: previous.agentEnv } : {}),
         ...((liveState?.feishuContextPending ?? previous?.feishuContextPending)
           ? { feishuContextPending: true }
           : {}),

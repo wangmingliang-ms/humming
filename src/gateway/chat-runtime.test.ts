@@ -532,6 +532,7 @@ function stubSessionStore(): SessionStore {
     listByThread: async () => [],
     getLatest: async () => null,
     save: async () => {},
+    assertSessionBindable: async () => {},
     async bindThreadSession(record: SessionRecord): Promise<SessionRecord> {
       return record;
     },

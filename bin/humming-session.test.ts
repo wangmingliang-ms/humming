@@ -99,58 +99,65 @@ describe("session bind", () => {
     ).rejects.toMatchObject({ code: "commander.missingMandatoryOptionValue" });
   });
 
-  it("does not accept --cwd (only binds within the current chat repo)", async () => {
-    await expect(
-      parse([
+  it.each([false, true])(
+    "opens a session across worktrees (explicit cwd: %s)",
+    async (explicit) => {
+      const chatRepo = path.join(dir, "chat-repo");
+      const topicRepo = path.join(dir, "topic-repo");
+      fs.mkdirSync(chatRepo);
+      fs.mkdirSync(topicRepo);
+      fs.writeFileSync(
+        path.join(dir, "settings.json"),
+        JSON.stringify({
+          bindings: { oc_x: { cwd: chatRepo } },
+        }),
+      );
+      listAgentSessionsMock.mockResolvedValue({
+        supportsResume: true,
+        supportsLoad: false,
+        sessions: [{ sessionId: "s1", cwd: topicRepo }],
+      });
+      sendControlRequestMock.mockResolvedValue({
+        ok: true,
+        result: { bound: true, sessionId: "s1" },
+      });
+
+      await parse([
         "session",
         "bind",
         "--home",
         dir,
         "--chat-id",
         "oc_x",
+        "--thread-id",
+        "omt_x",
         "--session-id",
         "s1",
-        "--cwd",
-        dir,
-      ]),
-    ).rejects.toMatchObject({ code: "commander.unknownOption" });
-  });
+        ...(explicit ? ["--cwd", topicRepo] : []),
+      ]);
 
-  it("uses the current topic-effective repository to find the requested session", async () => {
-    const chatRepo = path.join(dir, "chat-repo");
-    const topicRepo = path.join(dir, "topic-repo");
-    fs.mkdirSync(chatRepo);
-    fs.mkdirSync(topicRepo);
-    fs.writeFileSync(
-      path.join(dir, "settings.json"),
-      JSON.stringify({
-        bindings: { oc_x: { cwd: chatRepo, topics: { omt_x: { cwd: topicRepo } } } },
-      }),
-    );
+      expect(listAgentSessionsMock.mock.calls[0]?.[0].cwd).toBe(explicit ? topicRepo : undefined);
+      expect(sendControlRequestMock).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({
+          method: "bindSession",
+          params: { record: expect.objectContaining({ sessionId: "s1", cwd: topicRepo }) },
+        }),
+      );
+    },
+  );
+
+  it("reports a Gateway resume failure without saving an offline binding", async () => {
     listAgentSessionsMock.mockResolvedValue({
       supportsResume: true,
       supportsLoad: false,
-      sessions: [{ sessionId: "s1", cwd: topicRepo }],
+      sessions: [{ sessionId: "s1", cwd: dir }],
     });
-    sendControlRequestMock.mockResolvedValue({
-      ok: true,
-      result: { bound: true, sessionId: "s1" },
-    });
-
-    await parse([
-      "session",
-      "bind",
-      "--home",
-      dir,
-      "--chat-id",
-      "oc_x",
-      "--thread-id",
-      "omt_x",
-      "--session-id",
-      "s1",
-    ]);
-
-    expect(listAgentSessionsMock).toHaveBeenCalledWith(expect.objectContaining({ cwd: topicRepo }));
+    sendControlRequestMock.mockResolvedValue({ ok: false, error: "session is already active" });
+    await expect(
+      parse(["session", "bind", "--home", dir, "--chat-id", "oc_x", "--session-id", "s1"]),
+    ).rejects.toThrow("session is already active");
+    expect(fs.existsSync(path.join(dir, "sessions.json"))).toBe(false);
   });
 });
 

@@ -114,6 +114,8 @@ class MemorySessionStore implements SessionStore {
     return record;
   }
 
+  async assertSessionBindable(): Promise<void> {}
+
   async setControls(
     target: SessionControlTarget,
     controls: SessionControlPatch,
@@ -1242,6 +1244,104 @@ describe("Feishu context on the first session message", () => {
       }
     },
   );
+});
+
+describe("LarkGateway opening existing sessions", () => {
+  it("rejects a session owned by another topic before opening an Agent connection", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "humming-bind-conflict-"));
+    const store = new FileSessionStore(dir);
+    try {
+      await store.init();
+      const target = existingClaudeSession();
+      await store.save({ ...target, threadId: "omt_original" });
+      const gateway = makeGateway(
+        store,
+        recordingPresenter({
+          warnings: [],
+          warningResolutions: [],
+          notices: [],
+          commandResults: [],
+          noticeUpdates: [],
+        }),
+      );
+      const gatewayControl = gateway as unknown as {
+        controlBindSession(record: SessionRecord): Promise<unknown>;
+      };
+      spawnAndStrictlyResumeAgentMock.mockClear();
+      await expect(gatewayControl.controlBindSession(target)).rejects.toThrow(/已经绑定到另一个/);
+      expect(spawnAndStrictlyResumeAgentMock).not.toHaveBeenCalled();
+      expect(await store.getLatest("oc_A", "omt_1")).toBeNull();
+    } finally {
+      await store.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("resumes in the original worktree and sends the next message to that session", async () => {
+    const store = new MemorySessionStore([existingClaudeSession()]);
+    const gateway = makeGateway(
+      store,
+      recordingPresenter({
+        warnings: [],
+        warningResolutions: [],
+        notices: [],
+        commandResults: [],
+        noticeUpdates: [],
+      }),
+    );
+    const target = { ...existingClaudeSession(), sessionId: "sess_other", cwd: os.homedir() };
+    const agent = fakeAgentProcess(target.sessionId);
+    const prompt = vi.spyOn(agent.connection, "prompt");
+    spawnAndStrictlyResumeAgentMock.mockResolvedValueOnce(agent);
+    const gatewayControl = gateway as unknown as {
+      controlBindSession(record: SessionRecord): Promise<unknown>;
+      controlSendMessage(
+        chatId: string,
+        threadId: string,
+        message: PendingSessionMessage,
+      ): Promise<unknown>;
+      resolveBinding(chatId: string, threadId: string): Promise<{ cwd: string }>;
+    };
+    await expect(gatewayControl.controlBindSession(target)).resolves.toMatchObject({
+      bound: true,
+      sessionId: target.sessionId,
+    });
+    expect(spawnAndStrictlyResumeAgentMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ cwd: target.cwd }),
+      target.sessionId,
+    );
+    expect((await gatewayControl.resolveBinding("oc_A", "omt_1")).cwd).toBe(target.cwd);
+    await gatewayControl.controlSendMessage("oc_A", "omt_1", { prompt: "Continue", createdAt: 1 });
+    await vi.waitFor(() => {
+      expect(prompt).toHaveBeenCalledWith({
+        sessionId: target.sessionId,
+        prompt: [{ type: "text", text: "Continue" }],
+      });
+    });
+  });
+
+  it("keeps the previous session when the Agent rejects resume", async () => {
+    const before = existingClaudeSession();
+    const store = new MemorySessionStore([before]);
+    const gateway = makeGateway(
+      store,
+      recordingPresenter({
+        warnings: [],
+        warningResolutions: [],
+        notices: [],
+        commandResults: [],
+        noticeUpdates: [],
+      }),
+    );
+    spawnAndStrictlyResumeAgentMock.mockRejectedValueOnce(new Error("session already active"));
+    const gatewayControl = gateway as unknown as {
+      controlBindSession(record: SessionRecord): Promise<unknown>;
+    };
+    await expect(
+      gatewayControl.controlBindSession({ ...before, sessionId: "sess_other" }),
+    ).rejects.toThrow("session already active");
+    expect(await store.getLatest("oc_A", "omt_1")).toEqual(before);
+  });
 });
 
 describe("LarkGateway topic Agent restart", () => {

@@ -61,8 +61,7 @@ Notes:
 - Change profile and send a task: one
   `humming session configure ... --message-file <absolute-path>`
 - Send a task without profile changes: `humming session send --message-file <absolute-path>`
-- Bind an existing Agent session: first `humming session list --agent <agent> --json`, then
-  `humming session bind --agent <agent> --session-id <id>`
+- Open an existing Agent session: `humming session bind --agent <agent> --session-id <id>`
 - Bind/rebind repository: update the current binding scope in `{{SETTINGS_PATH}}`; use `bindings.<chatId>.cwd` for the chat default or `bindings.<chatId>.topics.<threadId>.cwd` for a topic override
 - Show Gateway status: `humming status`
 - Show Gateway logs: `humming logs`
@@ -135,23 +134,13 @@ the query fails or the requested value is absent, stop and tell the user what va
   conversation it removes the chat default but keeps topic overrides. `/unbind --chat` removes the
   chat default from a topic.
 - `/new` resets only the ACP session; it preserves the repository binding.
-- Bind an existing Agent session: list with `session list`, choose a session in the current binding
-  scope's effective cwd, then use `session bind`.
-- When the user asks in one natural-language request to bind the current topic to an existing Agent
-  session in another repository, orchestrate the whole request without asking them to repeat it:
-  1. If the session is not identified, query candidates with
-     `humming session list --agent <agent> --cwd <repo> --json`.
-  2. Set the current topic override and Agent with
-     `humming session configure --agent <agent> --cwd <repo>`.
-  3. Bind the selected session with
-     `humming session bind --agent <agent> --session-id <id>`.
-- The configure-then-bind sequence is not atomic. If configure succeeds but bind fails, keep the new
-  repository binding and report the exact bind failure; do not roll back unless the user asks.
+- When the user supplies a session ID, use `humming session bind --agent <agent> --session-id <id>`. The Gateway restores it in its original directory before switching the topic.
+- If the session ID is unknown, query candidates with `humming session list --agent <agent> --cwd <repo> --json`, then bind the selected session.
+- Pass `--cwd` to `session bind` when you know the original directory and want to filter the search. The opened session uses that directory. The repository binding applies again after `/new`.
+- On failure, report the error and keep the original session.
 - Multiple sessions match: show short candidates and ask the user to choose.
 - Session already belongs to another topic: ask the user to reset the original topic; do not edit
   `sessions.json`.
-- Do not pass `--cwd` to `session bind`. `--cwd` is valid only with `session configure --agent`; it
-  updates the current binding scope while switching Agent.
 - Topic overrides take precedence over the chat default.
 - Effective cwd precedence is explicit command cwd > topic override > chat default > `runtime.cwd` >
   reception / `runtime.unboundCwd`.

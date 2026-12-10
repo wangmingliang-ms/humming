@@ -170,7 +170,7 @@ Humming 会把当前 chat/topic scope 和完整操作指引提供给 Agent。除
 ```
 
 ```text
-把当前 topic 绑定到 /home/me/work/project-b，并绑定 Claude 的已有 session <session-id>。
+在当前 topic 打开 Claude 的已有 session <session-id>。
 ```
 
 ```text
@@ -362,6 +362,8 @@ humming session bind --agent claude --session-id <session-id> --cwd /absolute/pa
 ```
 
 Gateway 会用 Agent 返回的工作目录恢复目标 session。恢复成功后，当前 topic 可以继续这段对话。若目标 session 已被其他 topic 占用，或 Agent 拒绝恢复，绑定会报错并保留原会话。
+
+此流程需要加载支持按 ID 绑定的 Gateway 版本。新版 Gateway 启动时会重新生成 Humming home 下的 `AGENTS.md` 和 `CLAUDE.md`。WSL 和 Windows 各自使用所属实例的运行指引。
 
 ## 配置
 

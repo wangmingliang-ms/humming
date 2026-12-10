@@ -1,5 +1,7 @@
 # Topic Repository Binding Implementation Plan
 
+> This plan records the original behavior. For the current direct session bind workflow, see [Session binding and listing](../../cli-command-model-SPEC.md#11-session-binding-and-listing).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Allow each Feishu topic to override its chat's default repository while preserving existing chat-level bindings.

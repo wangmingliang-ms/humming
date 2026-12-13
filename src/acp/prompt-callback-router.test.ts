@@ -88,10 +88,16 @@ describe("PromptCallbackRouter bootstrap routing", () => {
 
     expect(bootstrap.sessionUpdate).toHaveBeenCalledTimes(replayUpdates.length);
     expect(bootstrap.sessionUpdate).toHaveBeenCalledWith(notification(replayUpdates[0]!));
-    expect(session.onSessionInfo).toHaveBeenCalledWith(metadataUpdates[0]);
+    expect(session.onSessionInfo).toHaveBeenCalledWith(
+      notification(metadataUpdates[0]!).sessionId,
+      metadataUpdates[0],
+    );
     expect(session.onMode).toHaveBeenCalledWith(metadataUpdates[1]);
     expect(session.onConfig).toHaveBeenCalledWith(metadataUpdates[2]);
-    expect(session.onCommands).toHaveBeenCalledWith(metadataUpdates[3]);
+    expect(session.onCommands).toHaveBeenCalledWith(
+      notification(metadataUpdates[3]!).sessionId,
+      metadataUpdates[3],
+    );
     expect(session.onUsage).toHaveBeenCalledWith(metadataUpdates[4]);
 
     router.closeBootstrap(handle);

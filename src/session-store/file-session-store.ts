@@ -6,6 +6,7 @@ import type {
   SessionControlPatch,
   SessionControlTarget,
   PendingSessionConfiguration,
+  SessionMetadata,
   SessionRecord,
   SessionStore,
 } from "./session-store.js";
@@ -79,6 +80,10 @@ export class FileSessionStore implements SessionStore {
   }
 
   async getLatest(chatId: string, threadId: string | null): Promise<SessionRecord | null> {
+    return this.findLatest(chatId, threadId);
+  }
+
+  private findLatest(chatId: string, threadId: string | null): SessionRecord | null {
     const records = this.data.get(chatId);
     if (!records?.length) return null;
     let latest: SessionRecord | null = null;
@@ -87,6 +92,19 @@ export class FileSessionStore implements SessionStore {
       if (!latest || r.updatedAt > latest.updatedAt) latest = r;
     }
     return latest;
+  }
+
+  async updateSessionMetadata(
+    target: Required<SessionControlTarget>,
+    metadata: SessionMetadata,
+  ): Promise<SessionRecord | null> {
+    const record = this.findLatest(target.chatId, target.threadId);
+    if (!record || record.profileOnly || record.sessionId !== target.sessionId) return null;
+    const updated = { ...record, ...metadata };
+    if (updated.title === record.title && updated.sessionUpdatedAt === record.sessionUpdatedAt)
+      return record;
+    await this.save(updated);
+    return updated;
   }
 
   async save(record: SessionRecord): Promise<void> {
@@ -144,7 +162,7 @@ export class FileSessionStore implements SessionStore {
     target: SessionControlTarget,
     controls: SessionControlPatch,
   ): Promise<SessionRecord> {
-    const record = await this.findControlTarget(target);
+    const record = this.findControlTarget(target);
     const updated: SessionRecord = {
       ...record,
       controls: mergeSessionControls(record.controls, controls),
@@ -158,7 +176,7 @@ export class FileSessionStore implements SessionStore {
     target: SessionControlTarget,
     configuration: PendingSessionConfiguration,
   ): Promise<SessionRecord> {
-    const record = await this.findControlTarget(target);
+    const record = this.findControlTarget(target);
     const updated: SessionRecord = {
       ...record,
       pendingConfiguration: configuration,
@@ -172,7 +190,7 @@ export class FileSessionStore implements SessionStore {
     target: SessionControlTarget,
     expected: PendingSessionConfiguration,
   ): Promise<{ readonly record: SessionRecord; readonly cleared: boolean }> {
-    const record = await this.findControlTarget(target);
+    const record = this.findControlTarget(target);
     if (!isDeepStrictEqual(record.pendingConfiguration, expected)) {
       return { record, cleared: false };
     }
@@ -205,7 +223,7 @@ export class FileSessionStore implements SessionStore {
     this.scheduleFlush();
   }
 
-  private async findControlTarget(target: SessionControlTarget): Promise<SessionRecord> {
+  private findControlTarget(target: SessionControlTarget): SessionRecord {
     const records = this.data.get(target.chatId) ?? [];
     let record: SessionRecord | undefined;
     if (target.sessionId !== undefined) {

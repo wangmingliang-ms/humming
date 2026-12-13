@@ -31,6 +31,7 @@ import type {
   SessionControlPatch,
   SessionControls,
   SessionControlTarget,
+  SessionMetadata,
   SessionRecord,
   SessionStore,
 } from "../session-store/session-store.js";
@@ -112,6 +113,17 @@ class MemorySessionStore implements SessionStore {
     await this.clearThread(record.chatId, record.threadId);
     await this.save(record);
     return record;
+  }
+
+  async updateSessionMetadata(
+    target: Required<SessionControlTarget>,
+    metadata: SessionMetadata,
+  ): Promise<SessionRecord | null> {
+    const record = await this.getLatest(target.chatId, target.threadId);
+    if (!record || record.profileOnly || record.sessionId !== target.sessionId) return null;
+    const updated = { ...record, ...metadata };
+    await this.save(updated);
+    return updated;
   }
 
   async assertSessionBindable(): Promise<void> {}

@@ -1,5 +1,6 @@
 import type * as acp from "@agentclientprotocol/sdk/unstable";
 import { reasoningEffortConfigOption } from "../acp/session-capabilities.js";
+import { copilotTitleArgs, generateCopilotSessionTitle } from "../acp/copilot-session-title.js";
 import type { LarkLogger } from "../logger/logger.js";
 import type { AgentStatus, LarkPresenter, SessionCardMeta } from "../presenter/presenter.js";
 import { HummingClient, PERMISSION_MODES, type PermissionMode } from "../acp/humming-client.js";
@@ -17,6 +18,7 @@ import type {
   SessionConfigControlValue,
   SessionControlPatch,
   SessionControls,
+  SessionMetadata,
   SessionRecord,
   SessionStore,
 } from "../session-store/session-store.js";
@@ -172,8 +174,10 @@ interface ChatRuntimeState {
   router: PromptCallbackRouter | null;
   agent: AgentProcess;
   sessionCapabilities: SessionCapabilitiesSnapshot;
-  sessionTitle?: string;
-  sessionUpdatedAt?: string;
+  sessionMetadata: SessionMetadata;
+  sessionMetadataReady: boolean;
+  copilotTitleArgs: string[] | null;
+  copilotCanRename: boolean;
   feishuContextPending: boolean;
   queue: PendingMessage[];
   processing: boolean;
@@ -406,6 +410,14 @@ export class ChatRuntime {
       if (this.bootstrapPromise === bootstrap) this.bootstrapPromise = null;
       this.booting = false;
     }
+  }
+
+  /** Enable metadata writes after the Gateway commits an explicit binding. */
+  async activateBoundSession(record: SessionRecord): Promise<SessionRecord> {
+    const state = this.state;
+    if (!state || state.agent.sessionId !== record.sessionId) return record;
+    state.sessionMetadataReady = true;
+    return (await this.saveSessionMetadata(record.sessionId, state.sessionMetadata)) ?? record;
   }
 
   private scheduleAdmissionDrain(): void {
@@ -966,6 +978,8 @@ export class ChatRuntime {
       throw new SessionRestartTargetError(strictSessionId);
     }
     let stateRef: ChatRuntimeState | null = null;
+    const bootstrapMetadata = new Map<string, SessionMetadata>();
+    const bootstrapRenameSupport = new Set<string>();
     let currentClient: HummingClient;
     const metaProvider = (): SessionCardMeta =>
       stateRef
@@ -984,20 +998,26 @@ export class ChatRuntime {
             model: "—",
             permission: gatewayPermissionLabel(currentClient.getPermissionMode()),
           };
-    const applySessionInfo = (update: acp.SessionInfoUpdate): void => {
-      if (stateRef === null) return;
-      if (update.title !== undefined) {
-        if (update.title === null) delete stateRef.sessionTitle;
-        else {
-          const title = sanitizeSessionTitle(update.title);
-          if (title === undefined) delete stateRef.sessionTitle;
-          else stateRef.sessionTitle = title;
-        }
+    const applySessionInfo = async (
+      sessionId: string,
+      update: acp.SessionInfoUpdate,
+    ): Promise<void> => {
+      if (this.aborted) return;
+      const title = sanitizeSessionTitle(update.title ?? undefined);
+      if (title === undefined && update.title !== null && update.updatedAt === undefined) return;
+      const metadata: SessionMetadata = {
+        ...(title !== undefined || update.title === null ? { title } : {}),
+        ...(update.updatedAt !== undefined
+          ? { sessionUpdatedAt: update.updatedAt ?? undefined }
+          : {}),
+      };
+      if (stateRef === null) {
+        bootstrapMetadata.set(sessionId, { ...bootstrapMetadata.get(sessionId), ...metadata });
+        return;
       }
-      if (update.updatedAt !== undefined) {
-        if (update.updatedAt === null) delete stateRef.sessionUpdatedAt;
-        else stateRef.sessionUpdatedAt = update.updatedAt;
-      }
+      if (stateRef.agent.sessionId !== sessionId || (this.state && this.state !== stateRef)) return;
+      Object.assign(stateRef.sessionMetadata, metadata);
+      if (stateRef.sessionMetadataReady) await this.saveSessionMetadata(sessionId, metadata);
     };
     const client = new HummingClient({
       permissionMode:
@@ -1020,7 +1040,15 @@ export class ChatRuntime {
           };
           this.activeResponse?.setProfile(metaProvider());
         },
-        onCommands: () => undefined,
+        onCommands: (sessionId, update) => {
+          const canRename = update.availableCommands.some((command) => command.name === "rename");
+          if (stateRef === null) {
+            if (canRename) bootstrapRenameSupport.add(sessionId);
+            else bootstrapRenameSupport.delete(sessionId);
+          } else if (sessionId === stateRef.agent.sessionId) {
+            stateRef.copilotCanRename = canRename;
+          }
+        },
         onUsage: () => undefined,
         onOutOfTurnUpdate: (update) => this.conversation.applyOutOfTurnUpdate(update),
       },
@@ -1028,10 +1056,7 @@ export class ChatRuntime {
     );
     const bootstrapRoute =
       router?.activateBootstrap(latest && !latest.profileOnly ? "resume" : "new", {
-        sessionUpdate: async (params) => {
-          const update = params.update;
-          if (update.sessionUpdate === "session_info_update") applySessionInfo(update);
-        },
+        sessionUpdate: async () => {},
       }) ?? null;
 
     const spawnOpts: SpawnAgentOptions = {
@@ -1074,22 +1099,30 @@ export class ChatRuntime {
     try {
       const feishuContextPending = !resumed || latest?.feishuContextPending === true;
 
-      const persistedTitle = sanitizeSessionTitle(latest?.title);
+      const persisted = resumed ? latest : null;
       const state: ChatRuntimeState = {
         client,
         router,
         agent,
         feishuContextPending,
         sessionCapabilities: this.buildCapabilitiesSnapshot(agent, client),
-        ...(persistedTitle !== undefined ? { sessionTitle: persistedTitle } : {}),
-        ...(latest?.sessionUpdatedAt !== undefined
-          ? { sessionUpdatedAt: latest.sessionUpdatedAt }
-          : {}),
+        sessionMetadata: {
+          title: sanitizeSessionTitle(persisted?.title),
+          sessionUpdatedAt: persisted?.sessionUpdatedAt,
+          ...bootstrapMetadata.get(agent.sessionId),
+        },
+        sessionMetadataReady: false,
+        copilotTitleArgs: resumed
+          ? null
+          : copilotTitleArgs(this.opts.agentCommand, this.opts.agentArgs),
+        copilotCanRename: bootstrapRenameSupport.has(agent.sessionId),
         queue: [],
         processing: false,
         lastActivity: Date.now(),
         lastMessageId: firstMessage.messageId,
       };
+      bootstrapMetadata.clear();
+      bootstrapRenameSupport.clear();
       stateRef = state;
       if (bindingTarget === undefined) await this.persistSession(agent.sessionId, undefined, state);
 
@@ -1099,7 +1132,7 @@ export class ChatRuntime {
           latest.controls,
         );
         if (ignored.length > 0) {
-          await this.cleanPersistedControls(latest, controls);
+          if (bindingTarget === undefined) await this.cleanPersistedControls(latest, controls);
           await this.notifyStoredControlsIgnored(firstMessage.messageId, ignored);
         }
         if (hasSessionControls(controls)) {
@@ -1139,6 +1172,10 @@ export class ChatRuntime {
         this.handleUnexpectedExit(code, signal);
       });
       void agent.connection.closed.then(() => router?.connectionShutdown());
+      if (bindingTarget === undefined && !this.aborted) {
+        state.sessionMetadataReady = true;
+        await this.saveSessionMetadata(agent.sessionId, state.sessionMetadata);
+      }
       return state;
     } catch (err) {
       killAgent(agent.process);
@@ -1653,7 +1690,76 @@ export class ChatRuntime {
     }
     await this.conversation.flushPresentation();
     await this.persistSession(state.agent.sessionId);
-    await this.opts.onTurnComplete?.(pending.messageId);
+    if (result.stopReason === "end_turn") await this.maybeNameCopilotSession(state, pending.prompt);
+    if (!this.aborted && this.state === state) await this.opts.onTurnComplete?.(pending.messageId);
+  }
+
+  private async maybeNameCopilotSession(
+    state: ChatRuntimeState,
+    prompt: readonly acp.ContentBlock[],
+  ): Promise<void> {
+    const args = state.copilotTitleArgs;
+    const router = state.router;
+    if (args === null || !state.copilotCanRename || router === null || this.aborted) return;
+    const firstMessage = prompt
+      .flatMap((block) => (block.type === "text" ? [block.text] : []))
+      .join("\n")
+      .trim();
+    if (!firstMessage) return;
+    state.copilotTitleArgs = null;
+
+    const initialTitle = state.sessionMetadata.title;
+    const singleLine = firstMessage.replace(/\s+/gu, " ");
+    const comparableTitle = initialTitle?.replace(/\s+/gu, " ").replace(/(?:…|\.{3})$/u, "");
+    if (
+      comparableTitle &&
+      !singleLine.startsWith(comparableTitle) &&
+      !comparableTitle.startsWith(singleLine)
+    ) {
+      return;
+    }
+
+    try {
+      const title = await generateCopilotSessionTitle(
+        this.opts.agentCommand,
+        args,
+        this.opts.agentEnv,
+        firstMessage,
+      );
+      if (
+        this.aborted ||
+        this.state !== state ||
+        !router.isConnectionHealthy() ||
+        state.sessionMetadata.title !== initialTitle
+      )
+        return;
+
+      const route = router.activateBootstrap("metadata", { sessionUpdate: async () => {} });
+      try {
+        await withTimeout(
+          Promise.race([
+            state.agent.connection.prompt({
+              sessionId: state.agent.sessionId,
+              prompt: [{ type: "text", text: `/rename ${title}` }],
+            }),
+            state.agent.connection.closed.then(() => {
+              throw new AgentDisconnectedError();
+            }),
+          ]),
+          5_000,
+        );
+      } catch (error) {
+        if (isTimeoutError(error)) {
+          router.connectionShutdown();
+          killAgent(state.agent.process);
+        }
+        throw error;
+      } finally {
+        router.closeBootstrap(route);
+      }
+    } catch (err) {
+      this.logger.warn({ err }, "Copilot session title update failed");
+    }
   }
 
   /**
@@ -1859,6 +1965,21 @@ export class ChatRuntime {
       .catch((sendErr) => this.logger.warn({ err: sendErr }, "error reply failed"));
   }
 
+  private async saveSessionMetadata(
+    sessionId: string,
+    metadata: SessionMetadata,
+  ): Promise<SessionRecord | null> {
+    try {
+      return await this.opts.sessionStore.updateSessionMetadata(
+        { chatId: this.opts.chatId, threadId: this.opts.threadId, sessionId },
+        metadata,
+      );
+    } catch (err) {
+      this.logger.warn({ err }, "session metadata save failed");
+      return null;
+    }
+  }
+
   private async persistSession(
     sessionId: string,
     controls?: SessionControlPatch,
@@ -1868,8 +1989,10 @@ export class ChatRuntime {
     try {
       const latest = await this.opts.sessionStore.getLatest(this.opts.chatId, this.opts.threadId);
       const previous = latest?.sessionId === sessionId || latest?.profileOnly ? latest : null;
-      const title = sanitizeSessionTitle(liveState?.sessionTitle ?? previous?.title);
-      const sessionUpdatedAt = liveState?.sessionUpdatedAt ?? previous?.sessionUpdatedAt;
+      const { title, sessionUpdatedAt } = liveState?.sessionMetadata ?? {
+        title: sanitizeSessionTitle(previous?.title),
+        sessionUpdatedAt: previous?.sessionUpdatedAt,
+      };
       await this.opts.sessionStore.save({
         chatId: this.opts.chatId,
         threadId: this.opts.threadId,

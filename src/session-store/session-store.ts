@@ -154,6 +154,8 @@ export interface SessionControlTarget {
   readonly sessionId?: string;
 }
 
+export type SessionMetadata = Pick<SessionRecord, "title" | "sessionUpdatedAt">;
+
 export interface SessionStore {
   /**
    * Open / verify the underlying resource. Must be called before any other
@@ -189,6 +191,12 @@ export interface SessionStore {
 
   /** Upsert a record (key: `chatId` + `sessionId`). */
   save(record: SessionRecord): Promise<void>;
+
+  /** Update Agent metadata on the current session without creating or reordering records. */
+  updateSessionMetadata(
+    target: Required<SessionControlTarget>,
+    metadata: SessionMetadata,
+  ): Promise<SessionRecord | null>;
 
   /** Reject before opening an ACP session owned by another topic. */
   assertSessionBindable(record: SessionRecord): Promise<void>;

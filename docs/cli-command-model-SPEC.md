@@ -326,6 +326,10 @@ Binding finds the exact session ID in the selected Agent's list. By default it s
 
 The running Gateway opens the session in its original directory using ACP v1 `session/resume`, or `session/load` when required. It replaces the topic's current session only after that operation succeeds. The same session cannot be bound to another topic. The opened session uses its original directory on later restores. Repository bindings still determine the directory for a new session after `/new`.
 
+The Gateway saves title updates from the active Agent session via ACP v1 `session_info_update`. Updates can arrive after a turn ends. The Gateway saves updates from a binding candidate after it commits the binding. The session list continues to report titles from the selected Agent.
+
+When a new Copilot CLI session advertises `/rename` and still uses the first message as its title, Humming requests a short title in an isolated Copilot invocation after the first reply. It saves the generated title through `/rename` on the original ACP connection. The rename output stays out of the Feishu conversation. If generation fails, Copilot keeps its current title.
+
 ## 12. State and invariants
 
 The implementation must preserve these invariants:

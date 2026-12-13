@@ -9,10 +9,10 @@ import type {
 export interface SessionCallbacks {
   readTextFile(params: acp.ReadTextFileRequest): Promise<acp.ReadTextFileResponse>;
   writeTextFile(params: acp.WriteTextFileRequest): Promise<acp.WriteTextFileResponse>;
-  onSessionInfo(update: acp.SessionInfoUpdate): void;
+  onSessionInfo(sessionId: acp.SessionId, update: acp.SessionInfoUpdate): Promise<void>;
   onMode(update: acp.CurrentModeUpdate): void;
   onConfig(update: acp.ConfigOptionUpdate): void;
-  onCommands(update: acp.AvailableCommandsUpdate): void;
+  onCommands(sessionId: acp.SessionId, update: acp.AvailableCommandsUpdate): void;
   onUsage(update: acp.UsageUpdate): void;
   /**
    * Offers a renderable session update that arrived with no active or
@@ -43,7 +43,7 @@ export type PromptRouteHandle = object & { readonly [promptRouteHandleBrand]: tr
 
 interface BootstrapRoute {
   readonly phase: "bootstrap";
-  readonly mode: "new" | "load" | "resume";
+  readonly mode: "new" | "load" | "resume" | "metadata";
   readonly callbacks: BootstrapCallbacks;
   readonly handle: BootstrapRouteHandle;
 }
@@ -99,7 +99,7 @@ export class PromptCallbackRouter {
   ) {}
 
   activateBootstrap(
-    mode: "new" | "load" | "resume",
+    mode: BootstrapRoute["mode"],
     callbacks: BootstrapCallbacks,
   ): BootstrapRouteHandle {
     const handle = {} as BootstrapRouteHandle;
@@ -191,7 +191,7 @@ export class PromptCallbackRouter {
     if (isSessionMetadata(update)) {
       switch (update.sessionUpdate) {
         case "session_info_update":
-          this.session.onSessionInfo(update);
+          await this.session.onSessionInfo(params.sessionId, update);
           break;
         case "current_mode_update":
           this.session.onMode(update);
@@ -200,7 +200,7 @@ export class PromptCallbackRouter {
           this.session.onConfig(update);
           break;
         case "available_commands_update":
-          this.session.onCommands(update);
+          this.session.onCommands(params.sessionId, update);
           break;
         case "usage_update":
           this.session.onUsage(update);

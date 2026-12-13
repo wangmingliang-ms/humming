@@ -1,4 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type * as acp from "@agentclientprotocol/sdk/unstable";
 import { ChatRuntime } from "./chat-runtime.js";
 import { HummingClient } from "../acp/humming-client.js";
@@ -6,6 +9,7 @@ import type { ChatRuntimeOptions } from "./chat-runtime.js";
 import { createPinoLogger, type LarkLogger } from "../logger/logger.js";
 import type { AgentStatus, LarkPresenter } from "../presenter/presenter.js";
 import type { SessionRecord, SessionStore } from "../session-store/session-store.js";
+import { FileSessionStore } from "../session-store/file-session-store.js";
 import type { AgentProcess, SpawnAgentOptions } from "../acp/agent-process.js";
 
 import { RingBufferLifecycleDiagnosticSink } from "../acp/lifecycle-diagnostics.js";
@@ -29,6 +33,14 @@ const spawnAndResumeAgentMock =
   >();
 const spawnAndStrictlyResumeAgentMock =
   vi.fn<(opts: SpawnAgentOptions, id: string) => Promise<AgentProcess>>();
+const { generateCopilotSessionTitleMock } = vi.hoisted(() => ({
+  generateCopilotSessionTitleMock: vi.fn(),
+}));
+
+vi.mock("../acp/copilot-session-title.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../acp/copilot-session-title.js")>()),
+  generateCopilotSessionTitle: generateCopilotSessionTitleMock,
+}));
 
 vi.mock("../acp/agent-process.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../acp/agent-process.js")>();
@@ -532,6 +544,7 @@ function stubSessionStore(): SessionStore {
     listByThread: async () => [],
     getLatest: async () => null,
     save: async () => {},
+    updateSessionMetadata: async () => null,
     assertSessionBindable: async () => {},
     async bindThreadSession(record: SessionRecord): Promise<SessionRecord> {
       return record;
@@ -1859,6 +1872,120 @@ describe("ChatRuntime finalizes when the agent connection closes mid-prompt", ()
 
     expect(saved.at(-1)).toMatchObject({ sessionUpdatedAt: "2026-07-06T06:00:00.000Z" });
     expect(saved.at(-1)).not.toMatchObject({ title: expect.stringContaining("[上下文:") });
+  });
+
+  it("preserves Agent titles received during session creation and after the first turn", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "humming-session-title-"));
+    try {
+      const store = new FileSessionStore(directory);
+      await store.init();
+      const fake = makeFakeAgent();
+      const notifyTitle = (client: HummingClient, sessionId: string, title: string | null) =>
+        client.sessionUpdate({
+          sessionId,
+          update: { sessionUpdate: "session_info_update", title },
+        });
+      spawnAgentMock.mockImplementation(async (options) => {
+        const { client } = options as { client: HummingClient };
+        await notifyTitle(client, "sess_fake", "Initial Agent title");
+        return fake.agent;
+      });
+      const runtime = new ChatRuntime({
+        ...opts(),
+        presenter: recordingPresenter([]),
+        sessionStore: store,
+      });
+      await runtime.enqueue({
+        prompt: [{ type: "text", text: "A first message with more detail than the session title" }],
+        messageId: "om_title",
+        chatId: "oc_test",
+      });
+      expect(await store.getLatest("oc_test", null)).toMatchObject({
+        title: "Initial Agent title",
+      });
+      fake.resolvePrompt("end_turn");
+      await vi.waitFor(() => expect(runtime.processing).toBe(false));
+
+      const { client } = spawnAgentMock.mock.calls[0]?.[0] as { client: HummingClient };
+      await notifyTitle(client, "sess_fake", "Fix session titles");
+      await notifyTitle(client, "child_session", "Unrelated child title");
+      await vi.waitFor(async () => {
+        const reopened = new FileSessionStore(directory);
+        await reopened.init();
+        expect(await reopened.getLatest("oc_test", null)).toMatchObject({
+          title: "Fix session titles",
+        });
+      });
+
+      await notifyTitle(client, "sess_fake", null);
+      expect((await store.getLatest("oc_test", null))?.title).toBeUndefined();
+      await store.clearThread("oc_test", null);
+      await notifyTitle(client, "sess_fake", "Late title for a cleared session");
+      expect(await store.getLatest("oc_test", null)).toBeNull();
+      await store.close();
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("renames a fresh Copilot session through the Agent and saves the reported title", async () => {
+    const fake = makeFakeAgent();
+    const title = "Group plants by watering schedule";
+    generateCopilotSessionTitleMock.mockResolvedValueOnce(title);
+    let client: SpawnAgentOptions["client"];
+    spawnAgentMock.mockImplementation(async (options) => {
+      client = (options as SpawnAgentOptions).client;
+      await client.sessionUpdate({
+        sessionId: fake.agent.sessionId,
+        update: {
+          sessionUpdate: "available_commands_update",
+          availableCommands: [{ name: "rename", description: "Rename this session" }],
+        },
+      });
+      return fake.agent;
+    });
+    const updateSessionMetadata = vi.fn(async () => null);
+    const states: RecordedConversationState[] = [];
+    const runtime = new ChatRuntime({
+      ...opts(),
+      agentCommand: "copilot",
+      agentArgs: ["--acp"],
+      presenter: recordingPresenter(states),
+      sessionStore: { ...stubSessionStore(), updateSessionMetadata },
+    });
+
+    const text = "Group the plants by how often they need water and explain which can go together.";
+    await runtime.enqueue({
+      prompt: [{ type: "text", text }],
+      messageId: "om_title",
+      chatId: "oc_test",
+    });
+    fake.resolvePrompt("end_turn");
+    await vi.waitFor(() => expect(fake.prompts()).toEqual([text, `/rename ${title}`]));
+    expect(generateCopilotSessionTitleMock).toHaveBeenLastCalledWith(
+      "copilot",
+      [],
+      undefined,
+      text,
+    );
+    await client!.sessionUpdate({
+      sessionId: fake.agent.sessionId,
+      update: { sessionUpdate: "session_info_update", title },
+    });
+    await client!.sessionUpdate({
+      sessionId: fake.agent.sessionId,
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "Session renamed" },
+      },
+    });
+    fake.resolvePrompt("end_turn");
+    await vi.waitFor(() => expect(runtime.processing).toBe(false));
+    expect(updateSessionMetadata).toHaveBeenCalledWith(
+      { chatId: "oc_test", threadId: null, sessionId: fake.agent.sessionId },
+      { title },
+    );
+    expect(JSON.stringify(states)).not.toContain("Session renamed");
   });
 
   it("does not persist a stale session when a superseded prompt later resolves", async () => {

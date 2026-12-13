@@ -365,6 +365,12 @@ Gateway 会用 Agent 返回的工作目录恢复目标 session。恢复成功后
 
 此流程需要加载支持按 ID 绑定的 Gateway 版本。新版 Gateway 启动时会重新生成 Humming home 下的 `AGENTS.md` 和 `CLAUDE.md`。WSL 和 Windows 各自使用所属实例的运行指引。
 
+### Session 标题
+
+标题由 Agent 生成。Agent 通过 ACP v1 的 `session_info_update` 上报标题时，Humming 会将标题保存到 `sessions.json`。标题可以在首轮回复结束后到达。标题的生成时机和内容取决于 Agent。`humming session list` 仍显示 Agent 在列表中返回的标题。
+
+对支持 `/rename` 的 Copilot CLI，Humming 在新会话的首轮回复后，用临时 Copilot 会话生成短标题。Humming 通过 `/rename` 把标题保存到原生会话。其他客户端打开同一个 Copilot session ID 时，可以读取这个标题。
+
 ## 配置
 
 默认 home 是 `~/.humming`。主要文件如下：

@@ -1862,6 +1862,7 @@ export class LarkGateway {
       throw new Error(formatBootstrapError(err), { cause: err });
     }
     this.chats.set(key, candidate);
+    saved = await candidate.activateBoundSession(saved);
     if (runtime) {
       await runtime
         .shutdown(null)

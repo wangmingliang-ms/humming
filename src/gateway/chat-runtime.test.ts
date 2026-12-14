@@ -478,6 +478,7 @@ interface RecordedConversationState {
   readonly status: AgentStatus | "interrupted" | "merged" | "superseded" | "abandoned";
   readonly cancellable: boolean;
   readonly entries: readonly unknown[];
+  readonly sessionTitle?: string;
 }
 
 function recordedState(
@@ -495,6 +496,9 @@ function recordedState(
     status,
     cancellable: view.action?.kind === "cancel",
     entries: "entries" in view ? view.entries : [],
+    ...("profile" in view && view.profile?.sessionTitle
+      ? { sessionTitle: view.profile.sessionTitle }
+      : {}),
   };
 }
 
@@ -1925,6 +1929,58 @@ describe("ChatRuntime finalizes when the agent connection closes mid-prompt", ()
       await store.close();
     } finally {
       await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("uses the exact Agent session's native title in the card and replaces a stale stored title", async () => {
+    const fake = makeFakeAgent();
+    const sessionId = fake.agent.sessionId;
+    const storeDir = await mkdtemp(join(tmpdir(), "humming-native-card-title-"));
+    const store = new FileSessionStore(storeDir);
+    await store.init();
+    const states: RecordedConversationState[] = [];
+    const listSessions = vi.fn(async () => ({
+      sessions: [
+        { sessionId: "unrelated", cwd: "/tmp", title: "Other title" },
+        { sessionId, cwd: "/tmp", title: "Native title" },
+      ],
+    }));
+    Object.assign(fake.agent.connection, { listSessions });
+    fake.agent.capabilities = { sessionCapabilities: { list: {} } };
+    spawnAndResumeAgentMock.mockResolvedValue({ agent: fake.agent, resumed: true });
+    const runtime = new ChatRuntime({
+      ...opts(),
+      presenter: recordingPresenter(states),
+      sessionStore: store,
+    });
+    try {
+      await store.save({
+        chatId: "oc_test",
+        threadId: null,
+        sessionId,
+        title: "Stale JSON title",
+        agentCommand: "node",
+        agentArgs: [],
+        cwd: "/tmp",
+        createdAt: 1,
+        updatedAt: 1,
+      });
+      await runtime.enqueue({
+        prompt: [{ type: "text", text: "Continue" }],
+        messageId: "om_native_title",
+        chatId: "oc_test",
+      });
+      await vi.waitFor(() => expect(fake.prompts()).toEqual(["Continue"]));
+      expect(await store.getLatest("oc_test", null)).toMatchObject({ title: "Native title" });
+      fake.resolvePrompt("end_turn");
+      await vi.waitFor(() => expect(runtime.processing).toBe(false));
+      expect(listSessions).toHaveBeenCalledTimes(2);
+      expect(states.at(-1)).toMatchObject({ status: "complete", sessionTitle: "Native title" });
+      expect(states.some((view) => view.sessionTitle === "Stale JSON title")).toBe(false);
+    } finally {
+      await runtime.shutdown(null);
+      await store.close();
+      await rm(storeDir, { recursive: true, force: true });
     }
   });
 

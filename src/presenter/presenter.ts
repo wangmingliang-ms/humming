@@ -66,6 +66,7 @@ export interface SessionCardMeta {
   readonly permission: string;
   /** Agent-reported reasoning effort, when its capabilities provide one. */
   readonly reasoningEffort?: string;
+  readonly sessionTitle?: string;
 }
 
 /** Semantic permission request rendered by the v2 card presenter. */

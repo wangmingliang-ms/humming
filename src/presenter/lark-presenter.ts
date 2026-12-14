@@ -559,6 +559,12 @@ function semanticSummary(
   view: ConversationCardView,
   header: { content: string; template: string } | null,
 ): string {
+  const title =
+    "profile" in view ? view.profile?.sessionTitle?.replace(/\s+/gu, " ").trim() : undefined;
+  if (title && header !== null) {
+    const icon = header.content.split(" ", 1)[0];
+    return truncateSummary(`${icon} ${title}`);
+  }
   switch (view.kind) {
     case "archived": {
       const text = stripMarkdownForSummary(view.summary);
@@ -792,8 +798,16 @@ function isProfile(value: unknown): boolean {
   return (
     value === null ||
     (isRecord(value) &&
-      hasOnlyKeys(value, ["agent", "mode", "model", "permission", "reasoningEffort"]) &&
+      hasOnlyKeys(value, [
+        "agent",
+        "mode",
+        "model",
+        "permission",
+        "reasoningEffort",
+        "sessionTitle",
+      ]) &&
       (value.reasoningEffort === undefined || typeof value.reasoningEffort === "string") &&
+      (value.sessionTitle === undefined || typeof value.sessionTitle === "string") &&
       [value.agent, value.mode, value.model, value.permission].every(
         (field) => typeof field === "string",
       ))

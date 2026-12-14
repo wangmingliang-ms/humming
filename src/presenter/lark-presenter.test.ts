@@ -632,6 +632,26 @@ describe("LarkCardPresenter semantic conversation cards", () => {
     route,
   };
 
+  it("shows the Agent title with the status icon in active and completed summaries", async () => {
+    const cards: CardWithConfig[] = [];
+    const presenter = makePresenter(cards);
+    const titledProfile = { ...profile, sessionTitle: "检查 SDK 配置" };
+    await presenter.sendConversationCard("om_1", { ...active, profile: titledProfile });
+    await presenter.updateConversationCard("card_1", {
+      kind: "terminal",
+      header: "complete",
+      entries: [{ kind: "text", text: "done" }],
+      profile: titledProfile,
+      body: "content",
+      route,
+    });
+    expect(cards.map((card) => card.config?.summary?.content)).toEqual([
+      "✍️ 检查 SDK 配置",
+      "🟢 检查 SDK 配置",
+    ]);
+    expect(cards[1]?.header?.title?.content).toBe("🟢 已结束");
+  });
+
   it("renders an active card with the exact Cancel payload", async () => {
     const cards: CardWithConfig[] = [];
     const calls: ReplyCardCall[] = [];

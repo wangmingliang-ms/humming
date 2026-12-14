@@ -371,6 +371,8 @@ Gateway 会用 Agent 返回的工作目录恢复目标 session。恢复成功后
 
 对支持 `/rename` 的 Copilot CLI，Humming 在新会话的首轮回复后，用临时 Copilot 会话生成短标题。Humming 通过 `/rename` 把标题保存到原生会话。其他客户端打开同一个 Copilot session ID 时，可以读取这个标题。
 
+飞书卡片摘要使用「状态图标 + 原生 session 标题」。Gateway 在每轮开始和结束时，按当前 session ID 从 Agent 的 ACP `session/list` 查询标题，并同步到 `sessions.json`。当本轮没有取到原生标题时，摘要沿用状态和活动文字。
+
 ## 配置
 
 默认 home 是 `~/.humming`。主要文件如下：

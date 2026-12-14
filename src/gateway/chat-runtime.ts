@@ -175,6 +175,7 @@ interface ChatRuntimeState {
   agent: AgentProcess;
   sessionCapabilities: SessionCapabilitiesSnapshot;
   sessionMetadata: SessionMetadata;
+  nativeTitle?: string;
   sessionMetadataReady: boolean;
   copilotTitleArgs: string[] | null;
   copilotCanRename: boolean;
@@ -983,10 +984,13 @@ export class ChatRuntime {
     let currentClient: HummingClient;
     const metaProvider = (): SessionCardMeta =>
       stateRef
-        ? sessionMetaFromSnapshot({
-            ...stateRef.sessionCapabilities,
-            gatewayPermissionMode: stateRef.client.getPermissionMode(),
-          })
+        ? sessionMetaFromSnapshot(
+            {
+              ...stateRef.sessionCapabilities,
+              gatewayPermissionMode: stateRef.client.getPermissionMode(),
+            },
+            stateRef.nativeTitle,
+          )
         : {
             agent: displayAgent({
               ...(this.opts.agentLabel !== undefined ? { label: this.opts.agentLabel } : {}),
@@ -1496,14 +1500,17 @@ export class ChatRuntime {
     if (response === undefined) throw new Error("pending message must have a semantic Response");
     const router = state.router;
     if (router === null) throw new Error("semantic Response requires an ACP callback router");
+    state.nativeTitle = undefined;
     this.activeResponse = response;
-    response.setProfile(
-      sessionMetaFromSnapshot({
-        ...state.sessionCapabilities,
-        gatewayPermissionMode: state.client.getPermissionMode(),
-      }),
-    );
+    response.setProfile(this.sessionCardMeta(state));
     await response.activate();
+    await this.refreshNativeSessionTitle(state);
+    if (this.aborted || this.state !== state || !response.isRunnable()) return;
+    if (this.topicCancelRequested) {
+      await this.conversation.confirmTopicCancel();
+      return;
+    }
+    response.setProfile(this.sessionCardMeta(state));
     const batch = this.conversation.snapshot.pendingBatch;
     if (batch?.state === "collecting") {
       const carrierMessageId = batch.messages.at(-1)?.sourceMessageId;
@@ -1670,6 +1677,19 @@ export class ChatRuntime {
     // "上传中" forever (seen on slower hosts). Resolving first means the terminal
     // card is delivered once, already showing the real pictures. Never throws.
     await this.resolveInlineImages(response.responseId, pendingImages);
+    if (
+      !this.topicCancelRequested &&
+      !this.followupInterruptRequested &&
+      this.responseCancelRequested !== response.responseId &&
+      result.stopReason === "end_turn"
+    ) {
+      await this.maybeNameCopilotSession(state, pending.prompt);
+    }
+    if (!this.topicCancelRequested && !this.followupInterruptRequested) {
+      await this.refreshNativeSessionTitle(state);
+    }
+    if (this.aborted || this.state !== state) return;
+    if (response.isRunnable()) response.setProfile(this.sessionCardMeta(state));
     if (this.topicCancelRequested) {
       await this.conversation.confirmTopicCancel();
     } else {
@@ -1690,8 +1710,57 @@ export class ChatRuntime {
     }
     await this.conversation.flushPresentation();
     await this.persistSession(state.agent.sessionId);
-    if (result.stopReason === "end_turn") await this.maybeNameCopilotSession(state, pending.prompt);
     if (!this.aborted && this.state === state) await this.opts.onTurnComplete?.(pending.messageId);
+  }
+
+  private sessionCardMeta(state: ChatRuntimeState): SessionCardMeta {
+    return sessionMetaFromSnapshot(
+      {
+        ...state.sessionCapabilities,
+        gatewayPermissionMode: state.client.getPermissionMode(),
+      },
+      state.nativeTitle,
+    );
+  }
+
+  private async refreshNativeSessionTitle(state: ChatRuntimeState): Promise<void> {
+    const capabilities = state.agent.capabilities as acp.AgentCapabilities;
+    if (!capabilities.sessionCapabilities?.list || !state.router?.isConnectionHealthy()) return;
+    const { connection, sessionId } = state.agent;
+    const deadline = Date.now() + 1500;
+    const seenCursors = new Set<string>();
+    let cursor: string | undefined;
+    try {
+      do {
+        const result = await withTimeout(
+          Promise.race([
+            connection.listSessions({ cwd: this.opts.agentCwd, ...(cursor ? { cursor } : {}) }),
+            connection.closed.then(() => {
+              throw new AgentDisconnectedError();
+            }),
+          ]),
+          Math.max(0, deadline - Date.now()),
+        );
+        if (this.aborted || this.state !== state) return;
+        const found = result.sessions.find((item) => item.sessionId === sessionId);
+        if (found) {
+          const title = sanitizeSessionTitle(found.title ?? undefined);
+          const metadata = {
+            title,
+            ...(found.updatedAt ? { sessionUpdatedAt: found.updatedAt } : {}),
+          };
+          state.nativeTitle = title;
+          Object.assign(state.sessionMetadata, metadata);
+          await this.saveSessionMetadata(sessionId, metadata);
+          return;
+        }
+        cursor = result.nextCursor ?? undefined;
+        if (!cursor || seenCursors.has(cursor)) return;
+        seenCursors.add(cursor);
+      } while (Date.now() < deadline);
+    } catch (err) {
+      this.logger.debug({ err }, "native session title lookup failed");
+    }
   }
 
   private async maybeNameCopilotSession(
@@ -2050,13 +2119,17 @@ function waitForProcessExit(process: AgentProcess["process"]): Promise<void> {
   });
 }
 
-function sessionMetaFromSnapshot(snapshot: SessionCapabilitiesSnapshot): SessionCardMeta {
+function sessionMetaFromSnapshot(
+  snapshot: SessionCapabilitiesSnapshot,
+  sessionTitle?: string,
+): SessionCardMeta {
   return {
     agent: displayAgent(snapshot.agent),
     mode: displayMode(snapshot),
     model: displayFooterModel(snapshot),
     permission: displayPermission(snapshot),
     reasoningEffort: displayReasoningEffort(snapshot),
+    ...(sessionTitle !== undefined ? { sessionTitle } : {}),
   };
 }
 

@@ -158,7 +158,7 @@ describe("LarkCardPresenter card summary", () => {
       route: { c: "chat", th: "thread" },
     });
 
-    expect(cards[0]?.config?.summary?.content).toBe("💭 内部推理细节");
+    expect(cards[0]?.config?.summary?.content).toBe("⏳ 内部推理细节");
   });
 
   it("distinguishes waiting-on-user (待确认) from Agent processing (处理中)", async () => {
@@ -204,7 +204,7 @@ describe("LarkCardPresenter card summary", () => {
       route: { c: "chat", th: "thread" },
     });
 
-    expect(cards[0]?.config?.summary?.content).toBe("⚙️ Read config.ts");
+    expect(cards[0]?.config?.summary?.content).toBe("⏳ Read config.ts");
   });
 
   it("renders terminal headers with their redesigned icons and colours", async () => {
@@ -272,7 +272,7 @@ describe("LarkCardPresenter card summary", () => {
       route: { c: "chat", th: "thread" },
     });
 
-    expect(cards[0]?.config?.summary?.content).toBe("⚙️ Viewing AccountActions.java");
+    expect(cards[0]?.config?.summary?.content).toBe("⏳ Viewing AccountActions.java");
     expect(cards[0]?.config?.summary?.content).not.toContain("tool:");
   });
 
@@ -632,11 +632,24 @@ describe("LarkCardPresenter semantic conversation cards", () => {
     route,
   };
 
-  it("shows the Agent title with the status icon in active and completed summaries", async () => {
+  it("keeps the Agent title across running, waiting, failed and completed summaries", async () => {
     const cards: CardWithConfig[] = [];
     const presenter = makePresenter(cards);
     const titledProfile = { ...profile, sessionTitle: "检查 SDK 配置" };
     await presenter.sendConversationCard("om_1", { ...active, profile: titledProfile });
+    await presenter.updateConversationCard("card_1", {
+      ...active,
+      header: "waiting_user",
+      profile: titledProfile,
+    });
+    await presenter.updateConversationCard("card_1", {
+      kind: "terminal",
+      header: "failed",
+      entries: [{ kind: "text", text: "error" }],
+      profile: titledProfile,
+      body: "content",
+      route,
+    });
     await presenter.updateConversationCard("card_1", {
       kind: "terminal",
       header: "complete",
@@ -646,10 +659,17 @@ describe("LarkCardPresenter semantic conversation cards", () => {
       route,
     });
     expect(cards.map((card) => card.config?.summary?.content)).toEqual([
-      "✍️ 检查 SDK 配置",
+      "⏳ 检查 SDK 配置",
+      "🙋 检查 SDK 配置",
+      "❌ 检查 SDK 配置",
       "🟢 检查 SDK 配置",
     ]);
-    expect(cards[1]?.header?.title?.content).toBe("🟢 已结束");
+    expect(cards.map((card) => card.header?.title?.content)).toEqual([
+      "✍️ 回复中",
+      "🙋 待确认",
+      "❌ 出错",
+      "🟢 已结束",
+    ]);
   });
 
   it("renders an active card with the exact Cancel payload", async () => {
@@ -664,7 +684,7 @@ describe("LarkCardPresenter semantic conversation cards", () => {
       title: { tag: "plain_text", content: "✍️ 回复中" },
       template: "blue",
     });
-    expect(cards[0]?.config?.summary?.content).toBe("✍️ answer");
+    expect(cards[0]?.config?.summary?.content).toBe("⏳ answer");
     expect(cards[0]?.body?.elements?.filter((element) => element.tag === "button")).toEqual([
       expect.objectContaining({
         text: { tag: "plain_text", content: "中断当前任务" },
@@ -817,11 +837,11 @@ describe("LarkCardPresenter semantic conversation cards", () => {
       "补充更新",
     ]);
     expect(cards.map((card) => card.config?.summary?.content)).toEqual([
-      "📩 已收到",
-      "⚡ 中断中",
-      "🔌 准备中",
+      "⏳ 已收到",
+      "⏳ 中断中",
+      "⏳ 准备中",
       "对话片段",
-      "✍️ answer",
+      "⏳ answer",
       "history",
       "🟢 已结束",
       "extra detail",

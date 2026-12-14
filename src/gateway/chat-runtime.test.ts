@@ -1932,55 +1932,146 @@ describe("ChatRuntime finalizes when the agent connection closes mid-prompt", ()
     }
   });
 
-  it("uses the exact Agent session's native title in the card and replaces a stale stored title", async () => {
+  it.each([
+    { finalTitle: "Renamed title", expected: "Renamed title" },
+    { finalTitle: undefined, expected: "Native title" },
+    { finalTitle: null, expected: "Native title" },
+  ])(
+    "seals the card with the verified session title when the final lookup returns $finalTitle",
+    async ({ finalTitle, expected }) => {
+      const fake = makeFakeAgent();
+      const sessionId = fake.agent.sessionId;
+      const storeDir = await mkdtemp(join(tmpdir(), "humming-native-card-title-"));
+      const store = new FileSessionStore(storeDir);
+      await store.init();
+      const states: RecordedConversationState[] = [];
+      const listSessions = vi
+        .fn<AgentProcess["connection"]["listSessions"]>()
+        .mockResolvedValueOnce({
+          sessions: [
+            { sessionId: "unrelated", cwd: "/tmp", title: "Other title" },
+            { sessionId, cwd: "/tmp", title: "Native title" },
+          ],
+        })
+        .mockResolvedValueOnce({
+          sessions: [
+            { sessionId, cwd: "/tmp", ...(finalTitle !== undefined ? { title: finalTitle } : {}) },
+          ],
+        })
+        .mockResolvedValue({ sessions: [{ sessionId, cwd: "/tmp" }] });
+      Object.assign(fake.agent.connection, { listSessions });
+      fake.agent.capabilities = { sessionCapabilities: { list: {} } };
+      spawnAndResumeAgentMock.mockResolvedValue({ agent: fake.agent, resumed: true });
+      const runtime = new ChatRuntime({
+        ...opts(),
+        presenter: recordingPresenter(states),
+        sessionStore: store,
+      });
+      try {
+        await store.save({
+          chatId: "oc_test",
+          threadId: null,
+          sessionId,
+          title: "Stale JSON title",
+          agentCommand: "node",
+          agentArgs: [],
+          cwd: "/tmp",
+          createdAt: 1,
+          updatedAt: 1,
+        });
+        await runtime.enqueue({
+          prompt: [{ type: "text", text: "Continue" }],
+          messageId: "om_native_title",
+          chatId: "oc_test",
+        });
+        await vi.waitFor(() => expect(fake.prompts()).toEqual(["Continue"]));
+        expect(await store.getLatest("oc_test", null)).toMatchObject({ title: "Native title" });
+        fake.resolvePrompt("end_turn");
+        await vi.waitFor(() => expect(runtime.processing).toBe(false));
+        expect(listSessions).toHaveBeenCalledTimes(2);
+        expect(states.at(-1)).toMatchObject({ status: "complete", sessionTitle: expected });
+        expect(await store.getLatest("oc_test", null)).toMatchObject({ title: expected });
+        await runtime.enqueue({
+          prompt: [{ type: "text", text: "Follow up" }],
+          messageId: "om_follow_up_title",
+          chatId: "oc_test",
+        });
+        await vi.waitFor(() => expect(fake.prompts()).toEqual(["Continue", "Follow up"]));
+        fake.resolvePrompt("end_turn");
+        await vi.waitFor(() => expect(runtime.processing).toBe(false));
+        expect(listSessions).toHaveBeenCalledTimes(4);
+        expect(states.at(-1)).toMatchObject({ status: "complete", sessionTitle: expected });
+        expect(await store.getLatest("oc_test", null)).toMatchObject({ title: expected });
+        expect(states.some((view) => view.sessionTitle === "Stale JSON title")).toBe(false);
+      } finally {
+        await runtime.shutdown(null);
+        await store.close();
+        await rm(storeDir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("uses the Copilot App title instead of the ACP title for the same session", async () => {
+    const { DatabaseSync } = await import("node:sqlite");
     const fake = makeFakeAgent();
-    const sessionId = fake.agent.sessionId;
-    const storeDir = await mkdtemp(join(tmpdir(), "humming-native-card-title-"));
-    const store = new FileSessionStore(storeDir);
+    const directory = await mkdtemp(join(tmpdir(), "humming-copilot-app-title-"));
+    const db = new DatabaseSync(join(directory, "data.db"));
+    const store = new FileSessionStore(directory);
     await store.init();
     const states: RecordedConversationState[] = [];
     const listSessions = vi.fn(async () => ({
-      sessions: [
-        { sessionId: "unrelated", cwd: "/tmp", title: "Other title" },
-        { sessionId, cwd: "/tmp", title: "Native title" },
-      ],
+      sessions: [{ sessionId: fake.agent.sessionId, cwd: "/tmp", title: "CLI title" }],
     }));
     Object.assign(fake.agent.connection, { listSessions });
     fake.agent.capabilities = { sessionCapabilities: { list: {} } };
-    spawnAndResumeAgentMock.mockResolvedValue({ agent: fake.agent, resumed: true });
+    spawnAgentMock.mockResolvedValue(fake.agent);
     const runtime = new ChatRuntime({
       ...opts(),
+      agentCommand: "copilot",
+      agentArgs: ["--acp"],
+      agentEnv: { COPILOT_HOME: directory },
       presenter: recordingPresenter(states),
       sessionStore: store,
     });
     try {
-      await store.save({
-        chatId: "oc_test",
-        threadId: null,
-        sessionId,
-        title: "Stale JSON title",
-        agentCommand: "node",
-        agentArgs: [],
-        cwd: "/tmp",
-        createdAt: 1,
-        updatedAt: 1,
-      });
+      db.exec("PRAGMA journal_mode = WAL; CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT)");
+      db.prepare("INSERT INTO sessions VALUES (?, ?)").run("unrelated", "Other title");
+      db.prepare("INSERT INTO sessions VALUES (?, ?)").run(fake.agent.sessionId, "App title");
       await runtime.enqueue({
         prompt: [{ type: "text", text: "Continue" }],
-        messageId: "om_native_title",
+        messageId: "om_app_title",
         chatId: "oc_test",
       });
       await vi.waitFor(() => expect(fake.prompts()).toEqual(["Continue"]));
-      expect(await store.getLatest("oc_test", null)).toMatchObject({ title: "Native title" });
+      expect(await store.getLatest("oc_test", null)).toMatchObject({ title: "App title" });
+      const { client } = spawnAgentMock.mock.calls[0]?.[0] as SpawnAgentOptions;
+      await client.sessionUpdate({
+        sessionId: fake.agent.sessionId,
+        update: { sessionUpdate: "session_info_update", title: "Late CLI title" },
+      });
+      expect(await store.getLatest("oc_test", null)).toMatchObject({ title: "App title" });
+      db.prepare("UPDATE sessions SET title = ? WHERE id = ?").run(
+        "Updated App title",
+        fake.agent.sessionId,
+      );
       fake.resolvePrompt("end_turn");
       await vi.waitFor(() => expect(runtime.processing).toBe(false));
-      expect(listSessions).toHaveBeenCalledTimes(2);
-      expect(states.at(-1)).toMatchObject({ status: "complete", sessionTitle: "Native title" });
-      expect(states.some((view) => view.sessionTitle === "Stale JSON title")).toBe(false);
+      expect(listSessions).not.toHaveBeenCalled();
+      expect(states.at(-1)).toMatchObject({
+        status: "complete",
+        sessionTitle: "Updated App title",
+      });
+      await store.close();
+      const reopened = new FileSessionStore(directory);
+      await reopened.init();
+      expect(await reopened.getLatest("oc_test", null)).toMatchObject({
+        title: "Updated App title",
+      });
     } finally {
+      db.close();
       await runtime.shutdown(null);
       await store.close();
-      await rm(storeDir, { recursive: true, force: true });
+      await rm(directory, { recursive: true, force: true });
     }
   });
 

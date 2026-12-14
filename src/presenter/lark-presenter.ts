@@ -43,16 +43,17 @@ const STATUS_HEADER: Record<AgentStatus, { content: string; template: string }> 
   failed: { content: "❌ 出错", template: "red" },
 };
 
+const IN_PROGRESS_SUMMARY_ICON = "⏳";
 const STATUS_ICON: Record<AgentStatus, string> = {
-  received: "📩",
-  queued: "⏳",
-  interrupting: "⚡",
-  preparing: "🔌",
-  thinking: "💭",
-  processing: "⚙️",
+  received: IN_PROGRESS_SUMMARY_ICON,
+  queued: IN_PROGRESS_SUMMARY_ICON,
+  interrupting: IN_PROGRESS_SUMMARY_ICON,
+  preparing: IN_PROGRESS_SUMMARY_ICON,
+  thinking: IN_PROGRESS_SUMMARY_ICON,
+  processing: IN_PROGRESS_SUMMARY_ICON,
   waiting_user: "🙋",
-  calling_tool: "⚙️",
-  responding: "✍️",
+  calling_tool: IN_PROGRESS_SUMMARY_ICON,
+  responding: IN_PROGRESS_SUMMARY_ICON,
   sealed: "",
   complete: "🟢",
   cancelled: "🚫",
@@ -562,7 +563,12 @@ function semanticSummary(
   const title =
     "profile" in view ? view.profile?.sessionTitle?.replace(/\s+/gu, " ").trim() : undefined;
   if (title && header !== null) {
-    const icon = header.content.split(" ", 1)[0];
+    const icon =
+      view.kind === "terminal"
+        ? header.content.split(" ", 1)[0]
+        : view.kind === "active"
+          ? STATUS_ICON[view.header]
+          : IN_PROGRESS_SUMMARY_ICON;
     return truncateSummary(`${icon} ${title}`);
   }
   switch (view.kind) {

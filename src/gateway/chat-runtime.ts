@@ -1,6 +1,7 @@
 import type * as acp from "@agentclientprotocol/sdk/unstable";
 import { reasoningEffortConfigOption } from "../acp/session-capabilities.js";
 import { copilotTitleArgs, generateCopilotSessionTitle } from "../acp/copilot-session-title.js";
+import { readCopilotAppTitle } from "../acp/copilot-app-title.js";
 import type { LarkLogger } from "../logger/logger.js";
 import type { AgentStatus, LarkPresenter, SessionCardMeta } from "../presenter/presenter.js";
 import { HummingClient, PERMISSION_MODES, type PermissionMode } from "../acp/humming-client.js";
@@ -176,6 +177,7 @@ interface ChatRuntimeState {
   sessionCapabilities: SessionCapabilitiesSnapshot;
   sessionMetadata: SessionMetadata;
   nativeTitle?: string;
+  copilotAppTitle?: string;
   sessionMetadataReady: boolean;
   copilotTitleArgs: string[] | null;
   copilotCanRename: boolean;
@@ -1020,6 +1022,8 @@ export class ChatRuntime {
         return;
       }
       if (stateRef.agent.sessionId !== sessionId || (this.state && this.state !== stateRef)) return;
+      if (stateRef.copilotAppTitle !== undefined) delete metadata.title;
+      if (Object.keys(metadata).length === 0) return;
       Object.assign(stateRef.sessionMetadata, metadata);
       if (stateRef.sessionMetadataReady) await this.saveSessionMetadata(sessionId, metadata);
     };
@@ -1500,7 +1504,6 @@ export class ChatRuntime {
     if (response === undefined) throw new Error("pending message must have a semantic Response");
     const router = state.router;
     if (router === null) throw new Error("semantic Response requires an ACP callback router");
-    state.nativeTitle = undefined;
     this.activeResponse = response;
     response.setProfile(this.sessionCardMeta(state));
     await response.activate();
@@ -1724,9 +1727,28 @@ export class ChatRuntime {
   }
 
   private async refreshNativeSessionTitle(state: ChatRuntimeState): Promise<void> {
+    const { connection, sessionId } = state.agent;
+    if (copilotTitleArgs(this.opts.agentCommand, this.opts.agentArgs) !== null) {
+      try {
+        const title = sanitizeSessionTitle(
+          await readCopilotAppTitle(sessionId, this.opts.agentEnv),
+        );
+        if (this.aborted || this.state !== state) return;
+        state.copilotAppTitle = title;
+      } catch (err) {
+        this.logger.debug({ err }, "Copilot App title lookup failed");
+      }
+      if (this.aborted || this.state !== state) return;
+      if (state.copilotAppTitle !== undefined) {
+        const metadata = { title: state.copilotAppTitle };
+        state.nativeTitle = metadata.title;
+        Object.assign(state.sessionMetadata, metadata);
+        await this.saveSessionMetadata(sessionId, metadata);
+        return;
+      }
+    }
     const capabilities = state.agent.capabilities as acp.AgentCapabilities;
     if (!capabilities.sessionCapabilities?.list || !state.router?.isConnectionHealthy()) return;
-    const { connection, sessionId } = state.agent;
     const deadline = Date.now() + 1500;
     const seenCursors = new Set<string>();
     let cursor: string | undefined;
@@ -1744,12 +1766,13 @@ export class ChatRuntime {
         if (this.aborted || this.state !== state) return;
         const found = result.sessions.find((item) => item.sessionId === sessionId);
         if (found) {
-          const title = sanitizeSessionTitle(found.title ?? undefined);
+          const title = sanitizeSessionTitle(found.title ?? undefined) ?? state.nativeTitle;
           const metadata = {
-            title,
+            ...(title !== undefined ? { title } : {}),
             ...(found.updatedAt ? { sessionUpdatedAt: found.updatedAt } : {}),
           };
           state.nativeTitle = title;
+          if (Object.keys(metadata).length === 0) return;
           Object.assign(state.sessionMetadata, metadata);
           await this.saveSessionMetadata(sessionId, metadata);
           return;
@@ -1769,7 +1792,14 @@ export class ChatRuntime {
   ): Promise<void> {
     const args = state.copilotTitleArgs;
     const router = state.router;
-    if (args === null || !state.copilotCanRename || router === null || this.aborted) return;
+    if (
+      args === null ||
+      !state.copilotCanRename ||
+      router === null ||
+      this.aborted ||
+      state.copilotAppTitle !== undefined
+    )
+      return;
     const firstMessage = prompt
       .flatMap((block) => (block.type === "text" ? [block.text] : []))
       .join("\n")

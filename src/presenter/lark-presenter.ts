@@ -1078,9 +1078,13 @@ export class LarkCardPresenter implements LarkPresenter {
     }
   }
 
-  async replyNoticeCard(replyToMessageId: string, notice: NoticeCardSpec): Promise<string | null> {
+  async replyNoticeCard(
+    replyToMessageId: string,
+    notice: NoticeCardSpec,
+    opts?: { replyInThread?: boolean },
+  ): Promise<string | null> {
     try {
-      return await this.http.replyCard(replyToMessageId, buildNoticeCard(notice));
+      return await this.http.replyCard(replyToMessageId, buildNoticeCard(notice), opts);
     } catch (err) {
       this.logger.warn({ err, replyToMessageId }, "replyNoticeCard failed");
       return null;

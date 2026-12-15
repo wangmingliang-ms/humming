@@ -6,6 +6,7 @@ const sdkMocks = vi.hoisted(() => ({
   deleteReaction: vi.fn(),
   createImage: vi.fn(),
   replyMessage: vi.fn(),
+  listMessages: vi.fn(),
 }));
 
 vi.mock("@larksuiteoapi/node-sdk", () => ({
@@ -15,6 +16,7 @@ vi.mock("@larksuiteoapi/node-sdk", () => ({
     readonly im = {
       message: {
         reply: sdkMocks.replyMessage,
+        list: sdkMocks.listMessages,
       },
       v1: {
         messageReaction: {
@@ -50,6 +52,22 @@ beforeEach(() => {
   sdkMocks.deleteReaction.mockReset();
   sdkMocks.createImage.mockReset();
   sdkMocks.replyMessage.mockReset();
+  sdkMocks.listMessages.mockReset();
+});
+
+it("finds a reply anchor in the specified topic and skips deleted messages", async () => {
+  sdkMocks.listMessages.mockResolvedValue({
+    data: { items: [{ message_id: "om_deleted", deleted: true }, { message_id: "om_reply" }] },
+  });
+  await expect(createClient().getThreadReplyAnchor("omt_target")).resolves.toBe("om_reply");
+  expect(sdkMocks.listMessages).toHaveBeenCalledWith({
+    params: {
+      container_id_type: "thread",
+      container_id: "omt_target",
+      sort_type: "ByCreateTimeDesc",
+      page_size: 10,
+    },
+  });
 });
 
 describe("LarkHttpClient message reactions", () => {

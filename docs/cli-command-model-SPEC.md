@@ -319,12 +319,15 @@ Exactly one message input source is required.
 
 ```bash
 humming session list --agent claude --cwd /repo
-humming session bind --agent claude --session-id sess_123
+humming session bind sess_123 --agent claude
+humming session rename "New title"
 ```
 
-Binding finds the exact session ID in the selected Agent's list. By default it searches across working directories. An optional `--cwd` filters the search. The selected Agent defaults to `runtime.agent` or the built-in default.
+Binding finds the exact session ID in the selected Agent's list. Pass the ID as a positional argument or use `--session-id <id>`. By default it searches across working directories. An optional `--cwd` filters the search. The selected Agent defaults to `runtime.agent` or the built-in default.
 
 The running Gateway opens the session in its original directory using ACP v1 `session/resume`, or `session/load` when required. It replaces the topic's current session only after that operation succeeds. The same session cannot be bound to another topic. The opened session uses its original directory on later restores. Repository bindings still determine the directory for a new session after `/new`.
+
+Feishu topics can use `/bind-session <id> [--agent <agent>]` and `/rename <title>`. Both rename entry points update the Agent's persisted session title. Copilot also updates the matching App title when the App database contains that session. A request made during a turn runs once that turn finishes.
 
 The Gateway saves title updates from the active Agent session via ACP v1 `session_info_update`. Updates can arrive after a turn ends. The Gateway saves updates from a binding candidate after it commits the binding. The session list continues to report titles from the selected Agent.
 

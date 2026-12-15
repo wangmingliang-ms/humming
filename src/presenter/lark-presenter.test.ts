@@ -545,6 +545,21 @@ describe("LarkCardPresenter card summary", () => {
     expect(content).toContain("gateway.log");
   });
 
+  it("sends a notice as an in-thread reply when requested", async () => {
+    const calls: ReplyCardCall[] = [];
+    const presenter = makePresenter([], calls);
+    await presenter.replyNoticeCard(
+      "om_topic",
+      {
+        title: "Session 已绑定",
+        body: "可以继续对话",
+        template: "green",
+      },
+      { replyInThread: true },
+    );
+    expect(calls[0]?.opts).toEqual({ replyInThread: true });
+  });
+
   it("renders command result cards with the message-card 4096 character budget", async () => {
     const cards: CardWithConfig[] = [];
     const presenter = makePresenter(cards);

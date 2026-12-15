@@ -61,7 +61,8 @@ Notes:
 - Change profile and send a task: one
   `humming session configure ... --message-file <absolute-path>`
 - Send a task without profile changes: `humming session send --message-file <absolute-path>`
-- Open an existing Agent session: `humming session bind --agent <agent> --session-id <id>`
+- Open an existing Agent session: `humming session bind <id> --agent <agent>`
+- Rename the current native Agent session: `humming session rename "New title"` or `/rename New title`
 - Bind/rebind repository: update the current binding scope in `{{SETTINGS_PATH}}`; use `bindings.<chatId>.cwd` for the chat default or `bindings.<chatId>.topics.<threadId>.cwd` for a topic override
 - Show Gateway status: `humming status`
 - Show Gateway logs: `humming logs`
@@ -134,7 +135,7 @@ the query fails or the requested value is absent, stop and tell the user what va
   conversation it removes the chat default but keeps topic overrides. `/unbind --chat` removes the
   chat default from a topic.
 - `/new` resets only the ACP session; it preserves the repository binding.
-- When the user supplies a session ID, use `humming session bind --agent <agent> --session-id <id>`. The Gateway restores it in its original directory before switching the topic.
+- When the user supplies a session ID, use `humming session bind <id> --agent <agent>`. The Gateway restores it in its original directory before switching the topic.
 - If the session ID is unknown, query candidates with `humming session list --agent <agent> --cwd <repo> --json`, then bind the selected session.
 - Pass `--cwd` to `session bind` when you know the original directory and want to filter the search. The opened session uses that directory. The repository binding applies again after `/new`.
 - On failure, report the error and keep the original session.

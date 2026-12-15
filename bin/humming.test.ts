@@ -105,6 +105,7 @@ describe("program construction", () => {
       [
         "list",
         "bind",
+        "rename",
         "capabilities",
         "models",
         "modes",

@@ -1259,6 +1259,102 @@ describe("Feishu context on the first session message", () => {
 });
 
 describe("LarkGateway opening existing sessions", () => {
+  it("renames the exact native session from the Feishu command and confirms in the topic", async () => {
+    const before = existingClaudeSession();
+    const store = new MemorySessionStore([before]);
+    const presenter = recordingPresenter({
+      warnings: [],
+      warningResolutions: [],
+      notices: [],
+      commandResults: [],
+      noticeUpdates: [],
+    });
+    const reply = vi.spyOn(presenter, "replyNoticeCard");
+    const gateway = makeGateway(store, presenter);
+    const agent = fakeAgentProcess(before.sessionId);
+    agent.capabilities = { sessionCapabilities: { title: {} } };
+    const request = vi
+      .spyOn(agent.connection, "request")
+      .mockResolvedValueOnce({ title: "Native title" });
+    spawnAndStrictlyResumeAgentMock.mockResolvedValueOnce(agent);
+
+    await dispatchCommand(gateway, "/rename Native title", "om_rename");
+
+    expect(request).toHaveBeenCalledWith("session/set_title", {
+      sessionId: before.sessionId,
+      title: "Native title",
+    });
+    expect(await store.getLatest("oc_A", "omt_1")).toMatchObject({
+      sessionId: before.sessionId,
+      title: "Native title",
+    });
+    expect(reply).toHaveBeenCalledWith(
+      "om_rename",
+      expect.objectContaining({ body: "Native title" }),
+      {
+        replyInThread: true,
+      },
+    );
+  });
+
+  it("queues a bind requested by the current turn and replies inside its topic after it ends", async () => {
+    const presenter = recordingPresenter({
+      warnings: [],
+      warningResolutions: [],
+      notices: [],
+      commandResults: [],
+      noticeUpdates: [],
+    });
+    const reply = vi.spyOn(presenter, "replyNoticeCard");
+    const send = vi.spyOn(presenter, "sendNoticeCard");
+    const store = new MemorySessionStore();
+    const gateway = makeGateway(store, presenter) as unknown as {
+      controlBindSession(record: SessionRecord): Promise<unknown>;
+      controlSendMessage(
+        chatId: string,
+        threadId: string,
+        message: PendingSessionMessage,
+        noticeMessageId: string,
+      ): Promise<unknown>;
+    };
+    const current = fakeAgentProcess("sess_current");
+    let finish!: (result: { stopReason: "end_turn" }) => void;
+    const prompt = vi.spyOn(current.connection, "prompt").mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    spawnAgentMock.mockResolvedValueOnce(current);
+    const target = { ...existingClaudeSession(), sessionId: "sess_other" };
+    spawnAndStrictlyResumeAgentMock.mockClear();
+    spawnAndStrictlyResumeAgentMock.mockResolvedValueOnce(fakeAgentProcess(target.sessionId));
+    await gateway.controlSendMessage(
+      "oc_A",
+      "omt_1",
+      { prompt: "Bind that session", createdAt: 1 },
+      "om_request",
+    );
+    await vi.waitFor(() => expect(prompt).toHaveBeenCalledOnce());
+    await expect(gateway.controlBindSession(target)).resolves.toEqual({
+      queued: true,
+      sessionId: target.sessionId,
+    });
+    expect(spawnAndStrictlyResumeAgentMock).not.toHaveBeenCalled();
+    finish({ stopReason: "end_turn" });
+    await vi.waitFor(() =>
+      expect(reply).toHaveBeenCalledWith(
+        "om_request",
+        expect.objectContaining({ title: expect.stringContaining("绑定") }),
+        { replyInThread: true },
+      ),
+    );
+    expect(await store.getLatest("oc_A", "omt_1")).toMatchObject({
+      sessionId: target.sessionId,
+      openedSession: true,
+    });
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it("rejects a session owned by another topic before opening an Agent connection", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "humming-bind-conflict-"));
     const store = new FileSessionStore(dir);
@@ -1291,16 +1387,19 @@ describe("LarkGateway opening existing sessions", () => {
 
   it("resumes in the original worktree and sends the next message to that session", async () => {
     const store = new MemorySessionStore([existingClaudeSession()]);
-    const gateway = makeGateway(
-      store,
-      recordingPresenter({
-        warnings: [],
-        warningResolutions: [],
-        notices: [],
-        commandResults: [],
-        noticeUpdates: [],
-      }),
-    );
+    const presenter = recordingPresenter({
+      warnings: [],
+      warningResolutions: [],
+      notices: [],
+      commandResults: [],
+      noticeUpdates: [],
+    });
+    const gateway = makeGateway(store, presenter);
+    const { http } = gateway as unknown as {
+      http: { getThreadReplyAnchor(threadId: string): Promise<string> };
+    };
+    const lookup = vi.spyOn(http, "getThreadReplyAnchor").mockResolvedValue("om_root");
+    const reply = vi.spyOn(presenter, "replyNoticeCard");
     const target = { ...existingClaudeSession(), sessionId: "sess_other", cwd: os.homedir() };
     const agent = fakeAgentProcess(target.sessionId);
     const prompt = vi.spyOn(agent.connection, "prompt");
@@ -1323,6 +1422,8 @@ describe("LarkGateway opening existing sessions", () => {
       target.sessionId,
     );
     expect((await gatewayControl.resolveBinding("oc_A", "omt_1")).cwd).toBe(target.cwd);
+    expect(lookup).toHaveBeenCalledWith("omt_1");
+    expect(reply).toHaveBeenCalledWith("om_root", expect.any(Object), { replyInThread: true });
     await gatewayControl.controlSendMessage("oc_A", "omt_1", { prompt: "Continue", createdAt: 1 });
     await vi.waitFor(() => {
       expect(prompt).toHaveBeenCalledWith({

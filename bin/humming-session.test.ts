@@ -93,10 +93,14 @@ describe("session bind", () => {
     ).rejects.toThrowError(/requires --chat-id/);
   });
 
-  it("requires --session-id", async () => {
+  it("requires a session ID and rejects two ID arguments before contacting the Agent", async () => {
+    await expect(parse(["session", "bind", "--home", dir, "--chat-id", "oc_x"])).rejects.toThrow(
+      "session bind requires a session ID",
+    );
     await expect(
-      parse(["session", "bind", "--home", dir, "--chat-id", "oc_x"]),
-    ).rejects.toMatchObject({ code: "commander.missingMandatoryOptionValue" });
+      parse(["session", "bind", "s1", "--home", dir, "--chat-id", "oc_x", "--session-id", "s2"]),
+    ).rejects.toThrow("pass one session ID");
+    expect(listAgentSessionsMock).not.toHaveBeenCalled();
   });
 
   it.each([false, true])(
@@ -131,8 +135,7 @@ describe("session bind", () => {
         "oc_x",
         "--thread-id",
         "omt_x",
-        "--session-id",
-        "s1",
+        ...(explicit ? ["--session-id", "s1"] : ["s1"]),
         ...(explicit ? ["--cwd", topicRepo] : []),
       ]);
 
@@ -158,6 +161,34 @@ describe("session bind", () => {
       parse(["session", "bind", "--home", dir, "--chat-id", "oc_x", "--session-id", "s1"]),
     ).rejects.toThrow("session is already active");
     expect(fs.existsSync(path.join(dir, "sessions.json"))).toBe(false);
+  });
+});
+
+describe("session rename", () => {
+  it("passes the full title and topic to the Gateway", async () => {
+    sendControlRequestMock.mockResolvedValue({
+      ok: true,
+      result: { sessionId: "sess_1", title: "Dashboard data collection" },
+    });
+    await parse([
+      "session",
+      "rename",
+      "Dashboard",
+      "data collection",
+      "--home",
+      dir,
+      "--chat-id",
+      "oc_x",
+      "--thread-id",
+      "omt_x",
+    ]);
+    expect(sendControlRequestMock).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({
+        method: "renameSession",
+        params: { chatId: "oc_x", threadId: "omt_x", title: "Dashboard data collection" },
+      }),
+    );
   });
 });
 

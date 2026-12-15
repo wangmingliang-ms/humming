@@ -237,6 +237,18 @@ export class LarkHttpClient {
   }
 
   /** Send a fresh interactive card to a chat (no reply context). */
+  async getThreadReplyAnchor(threadId: string): Promise<string | null> {
+    const res = await this.client.im.message.list({
+      params: {
+        container_id_type: "thread",
+        container_id: threadId,
+        sort_type: "ByCreateTimeDesc",
+        page_size: 10,
+      },
+    });
+    return res.data?.items?.find((item) => item.message_id && !item.deleted)?.message_id ?? null;
+  }
+
   async sendCardToChat(chatId: string, card: object): Promise<string | null> {
     const res = await this.client.im.message.create({
       params: { receive_id_type: "chat_id" },

@@ -55,6 +55,7 @@ import type { AcknowledgementPort } from "../conversation/topic-conversation-ses
 import type { LifecycleIntent, LifecycleTransaction } from "../../bin/lifecycle-coordinator.js";
 import {
   AgentAuthError,
+  listAgentSessions,
   probeAgentSessionCapabilities,
   type ProbeAgentSessionCapabilitiesResult,
 } from "../acp/agent-process.js";
@@ -644,6 +645,9 @@ export class LarkGateway {
   private readonly chats = new Map<string, ChatRuntime>();
   /** One immediate reconnect/resume operation per Topic; prompt acquisition waits on it. */
   private readonly topicRestarts = new Map<string, Promise<ChatRuntime>>();
+  /** Deferred binds block new Feishu prompts, while the old turn can finish its control work. */
+  private readonly queuedSessionBinds = new Map<string, Promise<ChatRuntime>>();
+  private readonly sessionRenames = new Set<string>();
   private readonly pendingAgentSwitches = new Map<string, PendingAgentSwitch>();
   /**
    * Serializes each chat/thread's `configureSession`/`sendMessage`
@@ -1015,6 +1019,8 @@ export class LarkGateway {
         sendMessage: (chatId, threadId, message, noticeMessageId) =>
           this.controlSendMessage(chatId, threadId, message, noticeMessageId),
         bindSession: (record, noticeMessageId) => this.controlBindSession(record, noticeMessageId),
+        renameSession: (chatId, threadId, title) =>
+          this.controlRenameSession(chatId, threadId, title),
         agentProbeFailed: (chatId, threadId, agent, error, noticeMessageId) =>
           this.controlAgentProbeFailed(chatId, threadId, agent, error, noticeMessageId),
       },
@@ -1760,18 +1766,213 @@ export class LarkGateway {
     }
   }
 
+  private async controlRenameSession(chatId: string, threadId: string | null, input: string) {
+    if (!this.acceptsIngress()) throw new Error("gateway lifecycle is quiescing");
+    const title = input.trim();
+    if (!title || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(title)) {
+      throw new Error("请输入单行 Session 标题。");
+    }
+    const key = runtimeKey(chatId, threadId);
+    if (
+      this.sessionRenames.has(key) ||
+      this.topicRestarts.has(key) ||
+      this.queuedSessionBinds.has(key)
+    ) {
+      throw new Error("当前 topic 正在切换或改名，请稍后重试。");
+    }
+    const active = this.chats.get(key);
+    const waiting = active?.processing === true;
+    const generation = this.bindingResetGenerations.get(key) ?? 0;
+    this.sessionRenames.add(key);
+    const operation = (async () => {
+      try {
+        if (waiting) await active.waitForIdle();
+        return await this.withPendingConfigurationLock(chatId, threadId, async () => {
+          if (
+            !this.acceptsIngress() ||
+            (this.bindingResetGenerations.get(key) ?? 0) !== generation ||
+            (waiting && this.chats.get(key) !== active)
+          ) {
+            throw new Error("等待期间当前 topic 已变动，请重试改名。");
+          }
+          const record = await this.sessionStore.getLatest(chatId, threadId);
+          if (!record || record.profileOnly) throw new Error("当前 topic 没有 Agent Session。");
+          let runtime = this.chats.get(key);
+          if (runtime?.processing) throw new Error("当前 topic 正在回复，请在本轮结束后重试。");
+          if (runtime?.activeSessionId !== record.sessionId) {
+            const binding = sessionRecordToEffectiveBinding(record, true, false);
+            const candidate = this.createRuntime(chatId, threadId, binding, binding, false);
+            try {
+              await candidate.startStrictResume(record.sessionId, chatId, record);
+              await candidate.activateBoundSession(record);
+            } catch (error) {
+              await candidate.shutdown(null);
+              throw error;
+            }
+            if (runtime) await runtime.shutdown(null);
+            this.chats.set(key, candidate);
+            runtime = candidate;
+          }
+          return {
+            sessionId: record.sessionId,
+            title: await runtime.renameNativeSession(record.sessionId, title),
+          };
+        });
+      } finally {
+        this.sessionRenames.delete(key);
+      }
+    })();
+    if (!waiting) return operation;
+    const anchor = active.lastMessageId;
+    void operation.then(
+      (result) =>
+        this.sendSessionBindNotice({ chatId, threadId }, anchor, {
+          title: "✅ Session 已改名",
+          body: result.title,
+          template: "green",
+        }),
+      (error) =>
+        this.sendSessionBindNotice({ chatId, threadId }, anchor, {
+          title: "⚠️ Session 改名失败",
+          body: formatBootstrapError(error),
+          template: "red",
+        }),
+    );
+    return { queued: true as const };
+  }
+
+  private async handleRenameSessionCommand(
+    chatId: string,
+    threadId: string | null,
+    messageId: string,
+    title: string,
+  ) {
+    let notice: NoticeCardSpec;
+    try {
+      const result = await this.controlRenameSession(chatId, threadId, title);
+      notice =
+        "queued" in result
+          ? { title: "⏳ Session 改名已排队", body: "本轮回复结束后会自动改名。", template: "blue" }
+          : { title: "✅ Session 已改名", body: result.title, template: "green" };
+    } catch (error) {
+      notice = { title: "⚠️ Session 改名失败", body: formatBootstrapError(error), template: "red" };
+    }
+    await this.presenter.replyNoticeCard(messageId, notice, { replyInThread: threadId !== null });
+  }
+
+  private async handleBindSessionCommand(
+    chatId: string,
+    threadId: string | null,
+    messageId: string,
+    sessionId: string,
+    agent: string | null,
+  ): Promise<void> {
+    try {
+      const invocation = agent === null ? this.defaultAgent : this.resolver?.(agent);
+      if (!invocation) throw new Error("请指定可用的 Agent。");
+      const result = await listAgentSessions({
+        command: invocation.command,
+        args: [...invocation.args],
+        launchCwd: this.defaultCwd ?? os.homedir(),
+        sessionId,
+        ...(invocation.env ? { env: { ...invocation.env } } : {}),
+        logger: this.logger,
+      });
+      const found = result.sessions.find((session) => session.sessionId === sessionId);
+      if (!found || (!result.supportsLoad && !result.supportsResume)) {
+        throw new Error("指定 Agent 没有找到可恢复的 Session。");
+      }
+      const now = Date.now();
+      const binding = await this.controlBindSession(
+        {
+          chatId,
+          threadId,
+          sessionId,
+          cwd: found.cwd,
+          agentCommand: invocation.command,
+          agentArgs: [...invocation.args],
+          ...(invocation.label ? { agentLabel: invocation.label } : {}),
+          ...(invocation.env ? { agentEnv: { ...invocation.env } } : {}),
+          ...(found.title ? { title: found.title } : {}),
+          ...(found.updatedAt ? { sessionUpdatedAt: found.updatedAt } : {}),
+          createdAt: now,
+          updatedAt: now,
+        },
+        messageId,
+      );
+      if ("queued" in binding) {
+        await this.presenter.replyNoticeCard(
+          messageId,
+          {
+            title: "⏳ Session 绑定已排队",
+            body: "本轮回复结束后会自动恢复目标 Session。",
+            template: "blue",
+          },
+          { replyInThread: threadId !== null },
+        );
+      }
+    } catch (error) {
+      if (error instanceof Error && error.cause instanceof SessionAlreadyBoundError) return;
+      await this.presenter.replyNoticeCard(
+        messageId,
+        {
+          title: "⚠️ Session 绑定失败",
+          body: formatBootstrapError(error),
+          template: "red",
+        },
+        { replyInThread: threadId !== null },
+      );
+    }
+  }
+
   private async controlBindSession(
     record: SessionRecord,
     noticeMessageId?: string | null,
-  ): Promise<{ readonly bound: true; readonly sessionId: string; readonly title?: string }> {
+  ): Promise<
+    | { readonly bound: true; readonly sessionId: string; readonly title?: string }
+    | { readonly queued: true; readonly sessionId: string }
+  > {
     const { chatId, threadId } = record;
     const key = runtimeKey(chatId, threadId);
     const bindingResetGeneration = this.bindingResetGenerations.get(key) ?? 0;
-    if (this.topicRestarts.has(key)) throw new Error("当前 topic 正在恢复 session，请稍后重试。");
-    const operation = this.withPendingConfigurationLock(chatId, threadId, () =>
-      this.openBoundSession(record, bindingResetGeneration, noticeMessageId),
-    );
+    if (
+      this.topicRestarts.has(key) ||
+      this.queuedSessionBinds.has(key) ||
+      this.sessionRenames.has(key)
+    ) {
+      throw new Error("当前 topic 正在恢复 session，请稍后重试。");
+    }
+    const runtime = this.chats.get(key);
+    const waiting = runtime?.processing === true;
+    const replyTo = noticeMessageId ?? runtime?.lastMessageId ?? null;
+    const operation = (async () => {
+      if (waiting) await runtime.waitForIdle();
+      return this.withPendingConfigurationLock(chatId, threadId, () => {
+        if (waiting && this.chats.get(key) !== runtime) {
+          throw new Error("等待期间当前 topic 已变动，请重试绑定。");
+        }
+        return this.openBoundSession(record, bindingResetGeneration, replyTo);
+      });
+    })();
     const opening = operation.then(({ runtime }) => runtime);
+    if (waiting) {
+      this.queuedSessionBinds.set(key, opening);
+      void opening
+        .catch(async (err) => {
+          this.logger.warn({ err }, "queued session bind failed");
+          if (!(err instanceof Error && err.cause instanceof SessionAlreadyBoundError)) {
+            await this.sendSessionBindNotice(record, replyTo, {
+              title: "⚠️ Session 绑定失败",
+              body: formatBootstrapError(err),
+              template: "red",
+            });
+          }
+        })
+        .finally(() => {
+          if (this.queuedSessionBinds.get(key) === opening) this.queuedSessionBinds.delete(key);
+        });
+      return { queued: true, sessionId: record.sessionId };
+    }
     this.topicRestarts.set(key, opening);
     try {
       await opening;
@@ -1792,10 +1993,13 @@ export class LarkGateway {
     noticeMessageId?: string | null,
   ): Promise<{ runtime: ChatRuntime; saved: SessionRecord }> {
     if (!this.acceptsIngress()) throw new Error("gateway lifecycle is quiescing");
+    const key = runtimeKey(record.chatId, record.threadId);
+    if ((this.bindingResetGenerations.get(key) ?? 0) !== bindingResetGeneration) {
+      throw new Error("等待期间当前 topic 已变动，请重试绑定。");
+    }
     if (!path.isAbsolute(record.cwd)) throw new Error("Agent session cwd must be absolute");
     const unavailable = describeUnavailableCwd(record.cwd);
     if (unavailable) throw new Error(unavailable);
-    const key = runtimeKey(record.chatId, record.threadId);
     const runtime = this.chats.get(key);
     if (runtime?.processing) throw new Error("当前 topic 正在处理消息，请在回复结束后重试。");
     const replyTo = noticeMessageId ?? runtime?.lastMessageId ?? null;
@@ -1811,6 +2015,11 @@ export class LarkGateway {
       previous.cwd === record.cwd &&
       sameAgentInvocationRecord(previous, record)
     ) {
+      await this.sendSessionBindNotice(
+        record,
+        replyTo,
+        buildSessionBoundNotice(previous, previous),
+      );
       return { runtime, saved: previous };
     }
     const target: SessionRecord = {
@@ -1844,20 +2053,7 @@ export class LarkGateway {
           this.logger.warn({ err: shutdownError }, "unbound candidate runtime shutdown failed"),
         );
       if (err instanceof SessionAlreadyBoundError) {
-        const notice = buildSessionBindRejectedNotice(record);
-        if (replyTo) {
-          await this.presenter
-            .replyNoticeCard(replyTo, notice)
-            .catch((sendErr) =>
-              this.logger.warn({ err: sendErr }, "session bind rejection notice failed"),
-            );
-        } else {
-          await this.presenter
-            .sendNoticeCard(record.chatId, notice)
-            .catch((sendErr) =>
-              this.logger.warn({ err: sendErr }, "session bind rejection notice failed"),
-            );
-        }
+        await this.sendSessionBindNotice(record, replyTo, buildSessionBindRejectedNotice(record));
       }
       throw new Error(formatBootstrapError(err), { cause: err });
     }
@@ -1868,16 +2064,29 @@ export class LarkGateway {
         .shutdown(null)
         .catch((err) => this.logger.warn({ err }, "previous runtime shutdown failed"));
     }
-    if (replyTo) {
-      await this.presenter
-        .replyNoticeCard(replyTo, buildSessionBoundNotice(saved, previous))
-        .catch((err) => this.logger.warn({ err }, "session bind notice failed"));
-    } else {
-      await this.presenter
-        .sendNoticeCard(record.chatId, buildSessionBoundNotice(saved, previous))
-        .catch((err) => this.logger.warn({ err }, "session bind notice failed"));
-    }
+    await this.sendSessionBindNotice(record, replyTo, buildSessionBoundNotice(saved, previous));
     return { runtime: candidate, saved };
+  }
+
+  private async sendSessionBindNotice(
+    { chatId, threadId }: Pick<SessionRecord, "chatId" | "threadId">,
+    replyTo: string | null,
+    notice: NoticeCardSpec,
+  ): Promise<void> {
+    try {
+      if (threadId !== null) {
+        const anchor =
+          replyTo && replyTo !== chatId ? replyTo : await this.http.getThreadReplyAnchor(threadId);
+        if (anchor) await this.presenter.replyNoticeCard(anchor, notice, { replyInThread: true });
+        else this.logger.warn({ threadId }, "no thread anchor for session bind notice");
+      } else if (replyTo && replyTo !== chatId) {
+        await this.presenter.replyNoticeCard(replyTo, notice);
+      } else {
+        await this.presenter.sendNoticeCard(chatId, notice);
+      }
+    } catch (err) {
+      this.logger.warn({ err }, "session bind notice failed");
+    }
   }
 
   // ----- WS event handlers ------------------------------------------------
@@ -2036,6 +2245,9 @@ export class LarkGateway {
       capabilities: (agent) => this.handleCapabilitiesCommand(agent, chatId, threadId, messageId),
       bind: (cwd, scope) => this.handleBind(cwd, scope, chatId, threadId, messageId),
       bindUsage: () => this.presenter.replyCommandResultCard(messageId, BIND_USAGE_NOTICE),
+      bindSession: (sessionId, agent) =>
+        this.handleBindSessionCommand(chatId, threadId, messageId, sessionId, agent),
+      renameSession: (title) => this.handleRenameSessionCommand(chatId, threadId, messageId, title),
       unbind: (scope) => this.handleUnbind(scope, chatId, threadId, messageId),
       where: () => this.handleWhere(chatId, threadId, messageId),
       setAgent: (agent) => this.handleSetAgentCommand(agent, chatId, threadId, messageId, context),
@@ -2929,10 +3141,23 @@ export class LarkGateway {
       return;
     }
     const key = runtimeKey(chatId, threadId);
-    let pendingRestart = this.topicRestarts.get(key);
+    if (this.sessionRenames.has(key)) {
+      admit();
+      await this.presenter.replyNoticeCard(
+        messageId,
+        {
+          title: "⏳ Session 正在改名",
+          body: "请在改名完成后重新发送这条消息。",
+          template: "blue",
+        },
+        { replyInThread: threadId !== null },
+      );
+      return;
+    }
+    let pendingRestart = this.queuedSessionBinds.get(key) ?? this.topicRestarts.get(key);
     const binding =
       pendingRestart === undefined ? await this.resolveBinding(chatId, threadId) : null;
-    pendingRestart ??= this.topicRestarts.get(key);
+    pendingRestart ??= this.queuedSessionBinds.get(key) ?? this.topicRestarts.get(key);
     if (!this.acceptsIngress()) {
       await this.rejectQuiescingIngress(messageId);
       return;
@@ -5085,13 +5310,10 @@ function renderBindInstructions(
     "global defaults if there is no history.",
     "",
     "If one user request asks to bind the current topic to an existing Agent session",
-    "in another repository, read the home guide and orchestrate these commands:",
-    "1. `humming session list --agent <agent> --cwd <repo> --json` when needed.",
-    "2. `humming session configure --agent <agent> --cwd <repo>`.",
-    "3. `humming session bind --agent <agent> --session-id <id>`.",
-    "This sequence is not atomic. If configure succeeds but bind fails, keep the",
-    "new repository binding and report the exact failure unless the user asks to",
-    "roll it back.",
+    "in another repository, read the home guide. Find the session ID with",
+    "`humming session list --agent <agent> --cwd <repo> --json` when needed.",
+    "Then run `humming session bind <id> --agent <agent>` to open the existing session.",
+    "If the Gateway returns queued, it will complete the bind after the current reply.",
     "",
     "Do not delete other chats' bindings or other top-level keys (credentials,",
     "runtime, agents). Do not edit sessions.json.",

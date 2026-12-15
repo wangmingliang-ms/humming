@@ -351,21 +351,27 @@ humming session send --message-file /absolute/path/to/task.md
 已知 session ID 时，可以直接打开该 session：
 
 ```bash
-humming session bind --agent claude --session-id <session-id>
+humming session bind <session-id> --agent claude
 ```
 
 不知道 ID 时，可以先查询目标仓库或 worktree：
 
 ```bash
 humming session list --agent claude --cwd /absolute/path/to/worktree --json
-humming session bind --agent claude --session-id <session-id> --cwd /absolute/path/to/worktree
+humming session bind <session-id> --agent claude --cwd /absolute/path/to/worktree
 ```
 
 Gateway 会用 Agent 返回的工作目录恢复目标 session。恢复成功后，当前 topic 可以继续这段对话。若目标 session 已被其他 topic 占用，或 Agent 拒绝恢复，绑定会报错并保留原会话。
 
+如果当前 topic 正在回复，`session bind` 会先返回 `queued: true`。Gateway 会在当前回复结束后自动恢复目标 session，并把结果发到原话题。
+
+飞书中可用 `/bind-session <session-id> --agent copilot` 打开已有会话。省略 `--agent` 时使用 Gateway 默认 Agent。
+
 此流程需要加载支持按 ID 绑定的 Gateway 版本。新版 Gateway 启动时会重新生成 Humming home 下的 `AGENTS.md` 和 `CLAUDE.md`。WSL 和 Windows 各自使用所属实例的运行指引。
 
 ### Session 标题
+
+使用 `humming session rename "新标题"` 或飞书 `/rename 新标题` 修改当前 Agent 的原生会话标题。支持 ACP `session/set_title` 的 Agent 直接保存标题。对 Copilot CLI，Gateway 通过其原生改名命令更新 `workspace.yaml`，并同步 Copilot App 中同一 session 的标题。
 
 标题由 Agent 生成。Agent 通过 ACP v1 的 `session_info_update` 上报标题时，Humming 会将标题保存到 `sessions.json`。标题可以在首轮回复结束后到达。标题的生成时机和内容取决于 Agent。`humming session list` 仍显示 Agent 在列表中返回的标题。
 

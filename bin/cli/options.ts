@@ -37,7 +37,7 @@ export function addThreadIdOption(cmd: Command): Command {
 }
 
 export function addSessionIdOption(cmd: Command): Command {
-  return cmd.requiredOption("--session-id <id>", "ACP session id reported by the Agent");
+  return cmd.option("--session-id <id>", "ACP session id (alternative to the positional argument)");
 }
 
 export function addJsonOption(cmd: Command): Command {

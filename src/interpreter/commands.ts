@@ -18,6 +18,8 @@ export type LarkCommand =
   | { readonly kind: "capabilities"; readonly agent: string | null }
   | { readonly kind: "bind"; readonly cwd: string; readonly scope: BindingCommandScope }
   | { readonly kind: "bind-usage" }
+  | { readonly kind: "bind-session"; readonly sessionId: string; readonly agent: string | null }
+  | { readonly kind: "rename-session"; readonly title: string }
   | { readonly kind: "unbind"; readonly scope: BindingCommandScope }
   | { readonly kind: "where" }
   | { readonly kind: "set-agent"; readonly agent: string }
@@ -40,6 +42,8 @@ export type SlashCommandContext = {
   capabilities(agent: string | null): Promise<void>;
   bind(cwd: string, scope: BindingCommandScope): Promise<void>;
   bindUsage(): Promise<void>;
+  bindSession(sessionId: string, agent: string | null): Promise<void>;
+  renameSession(title: string): Promise<void>;
   unbind(scope: BindingCommandScope): Promise<void>;
   where(): Promise<void>;
   setAgent(agent: string): Promise<void>;
@@ -315,6 +319,38 @@ const whereCommand = defineExactCommand({
   handle: (context) => context.where(),
 });
 
+const bindSessionCommand: SlashCommand = {
+  name: "bind-session",
+  tokens: ["/bind-session"],
+  group: "Repo / session",
+  help: [{ syntax: "/bind-session <id> [--agent <agent>]", description: "打开已有 Agent Session" }],
+  parse(input) {
+    const rest = stripLeadingToken(input, this.tokens[0]);
+    const match = rest?.match(/^([^\s]+)(?:\s+--agent\s+([^\s]+))?$/u);
+    if (!match || match[1].startsWith("--")) return null;
+    return { kind: "bind-session", sessionId: match[1], agent: match[2] ?? null };
+  },
+  async handle(context, command) {
+    if (command.kind !== "bind-session") return rejectWrongCommand(this.name, command);
+    await context.bindSession(command.sessionId, command.agent);
+  },
+};
+
+const renameSessionCommand: SlashCommand = {
+  name: "rename-session",
+  tokens: ["/rename"],
+  group: "Repo / session",
+  help: [{ syntax: "/rename <标题>", description: "修改当前 Agent 的原生 Session 标题" }],
+  parse(input) {
+    const title = stripLeadingToken(input, this.tokens[0]);
+    return title === null ? null : { kind: "rename-session", title };
+  },
+  async handle(context, command) {
+    if (command.kind !== "rename-session") return rejectWrongCommand(this.name, command);
+    await context.renameSession(command.title);
+  },
+};
+
 const unbindCommand: SlashCommand = {
   name: "unbind",
   tokens: ["/unbind", "/unpin"],
@@ -385,6 +421,8 @@ export const SLASH_COMMANDS: readonly SlashCommand[] = [
   permissionCommand,
   profileCommand,
   bindCommand,
+  bindSessionCommand,
+  renameSessionCommand,
   whereCommand,
   unbindCommand,
   newCommand,

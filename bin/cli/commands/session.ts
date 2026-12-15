@@ -68,7 +68,7 @@ interface SessionListCliOptions extends ChatScopeCliOptions {
 interface SessionBindCliOptions extends ChatScopeCliOptions {
   readonly agent?: string;
   readonly cwd?: string;
-  readonly sessionId: string;
+  readonly sessionId?: string;
 }
 
 interface SessionConfigureCliOptions extends ChatScopeCliOptions {
@@ -129,14 +129,39 @@ export function registerSessionCommand(program: Command): void {
 
   const bind = session
     .command("bind")
+    .argument("[session-id]", "ACP session id reported by the Agent")
     .description("bind the current Topic Session to an existing Agent session");
   addAgentOption(bind, { required: false });
   addCwdOption(bind);
   addChatIdOption(bind);
   addThreadIdOption(bind);
   addSessionIdOption(bind);
-  bind.action(async function (this: Command) {
-    await runSessionBind(this.optsWithGlobals<GlobalOptions & SessionBindCliOptions>());
+  bind.action(async function (this: Command, positionalId?: string) {
+    const globals = this.optsWithGlobals<GlobalOptions & SessionBindCliOptions>();
+    if (positionalId !== undefined && globals.sessionId !== undefined) {
+      throw new CliError("pass one session ID, either as an argument or with --session-id");
+    }
+    const sessionId = positionalId ?? globals.sessionId;
+    if (!sessionId?.trim()) throw new CliError("session bind requires a session ID");
+    await runSessionBind(globals, sessionId);
+  });
+
+  const rename = session
+    .command("rename")
+    .argument("<title...>")
+    .description("rename the current Agent's native session");
+  addChatIdOption(rename);
+  addThreadIdOption(rename);
+  rename.action(async function (this: Command, words: string[]) {
+    const globals = this.optsWithGlobals<GlobalOptions & ChatScopeCliOptions>();
+    const base = loadCliBase(globals);
+    const { chatId, threadId } = resolveRequiredChatScope(globals, "session rename");
+    printJson(
+      await callGatewayControl(base.homeDir, {
+        method: "renameSession",
+        params: { chatId, threadId, title: words.join(" ") },
+      }),
+    );
   });
 
   for (const projection of SESSION_LIVE_PROJECTIONS) {
@@ -237,7 +262,10 @@ async function runSessionList(globals: GlobalOptions & SessionListCliOptions): P
   process.stdout.write(`${lines.join("\n")}\n`);
 }
 
-async function runSessionBind(globals: GlobalOptions & SessionBindCliOptions): Promise<void> {
+async function runSessionBind(
+  globals: GlobalOptions & SessionBindCliOptions,
+  sessionId: string,
+): Promise<void> {
   const base = loadCliBase(globals);
   const { chatId, threadId } = resolveRequiredChatScope(globals, "session bind");
   const target = resolveAgentProbeTarget(base, {
@@ -251,7 +279,7 @@ async function runSessionBind(globals: GlobalOptions & SessionBindCliOptions): P
     args: [...target.invocation.args],
     ...(globals.cwd !== undefined ? { cwd: target.cwd } : {}),
     launchCwd: target.cwd,
-    sessionId: globals.sessionId,
+    sessionId,
     ...(target.invocation.env ? { env: { ...target.invocation.env } } : {}),
     logger: SILENT_LOGGER,
   });
@@ -260,7 +288,7 @@ async function runSessionBind(globals: GlobalOptions & SessionBindCliOptions): P
       "agent can list sessions but does not support ACP session/resume or session/load",
     );
   }
-  const found = result.sessions.find((s) => s.sessionId === globals.sessionId);
+  const found = result.sessions.find((s) => s.sessionId === sessionId);
   if (!found || (globals.cwd !== undefined && path.resolve(found.cwd) !== target.cwd)) {
     throw new CliError(
       "session-id was not found for this Agent; check --agent or pass the session's --cwd",

@@ -1,7 +1,7 @@
 import type * as acp from "@agentclientprotocol/sdk/unstable";
 import { reasoningEffortConfigOption } from "../acp/session-capabilities.js";
 import { copilotTitleArgs, generateCopilotSessionTitle } from "../acp/copilot-session-title.js";
-import { readCopilotAppTitle } from "../acp/copilot-app-title.js";
+import { readCopilotAppTitle, renameCopilotAppSession } from "../acp/copilot-app-title.js";
 import type { LarkLogger } from "../logger/logger.js";
 import type { AgentStatus, LarkPresenter, SessionCardMeta } from "../presenter/presenter.js";
 import { HummingClient, PERMISSION_MODES, type PermissionMode } from "../acp/humming-client.js";
@@ -221,6 +221,7 @@ export class ChatRuntime {
   >();
   private readonly hydratedByMessageId = new Map<string, PendingMessage>();
   private admissionDrain: Promise<void> = Promise.resolve();
+  private queueCompletion: Promise<void> | null = null;
   private aborted = false;
   /** True after a topic-level /cancel or runtime shutdown requested cancellation. */
   private topicCancelRequested = false;
@@ -322,6 +323,62 @@ export class ChatRuntime {
     // A booting runtime is busy even though `state` is still null — it must
     // not be evicted while its agent subprocess is spawning.
     return this.booting || (this.state?.processing ?? false);
+  }
+
+  async waitForIdle(): Promise<void> {
+    while (this.processing) {
+      await (this.booting
+        ? (this.bootstrapPromise ?? this.admissionDrain)
+        : (this.queueCompletion ?? this.admissionDrain));
+    }
+  }
+
+  async renameNativeSession(sessionId: string, title: string): Promise<string> {
+    const state = this.state;
+    if (!state || state.agent.sessionId !== sessionId || this.processing || this.aborted) {
+      throw new Error("当前 Session 已变更或正在处理消息，请重试。");
+    }
+    const caps = (state.agent.capabilities as acp.AgentCapabilities).sessionCapabilities;
+    const copilot = copilotTitleArgs(this.opts.agentCommand, this.opts.agentArgs) !== null;
+    let confirmed: string | undefined;
+    if (caps?.title != null) {
+      const result = (await withTimeout(
+        state.agent.connection.request("session/set_title", { sessionId, title }),
+        5000,
+      )) as acp.SetSessionTitleResponse;
+      confirmed = sanitizeSessionTitle(result?.title);
+    } else if (copilot && state.copilotCanRename) {
+      await this.runCopilotRename(state, title);
+      confirmed = await this.refreshNativeSessionTitle(state, {
+        skipCopilotApp: true,
+        readOnly: true,
+      });
+      if (confirmed !== title) throw new Error("Copilot 未确认原生 Session 的新标题。");
+    } else {
+      throw new Error("当前 Agent 未提供原生 Session 改名能力。");
+    }
+    if (!confirmed) throw new Error("Agent 未确认原生 Session 的新标题。");
+    if (this.aborted || this.state !== state) throw new Error("改名期间当前 Session 已变更。");
+    if (copilot) {
+      try {
+        state.copilotAppTitle = await renameCopilotAppSession(
+          sessionId,
+          confirmed,
+          this.opts.agentEnv,
+        );
+      } catch (error) {
+        await this.refreshNativeSessionTitle(state);
+        throw new Error("Copilot 原生 Session 已改名，但写入 Copilot App 标题失败。", {
+          cause: error,
+        });
+      }
+    }
+    state.nativeTitle = confirmed;
+    state.sessionMetadata.title = confirmed;
+    if (!(await this.saveSessionMetadata(sessionId, { title: confirmed }))) {
+      throw new Error("Agent 已改名，但 Humming 未能同步标题。");
+    }
+    return confirmed;
   }
 
   get lastActivity(): number {
@@ -507,7 +564,7 @@ export class ChatRuntime {
       state.queue.push(pending);
       if (!state.processing) {
         state.processing = true;
-        this.processQueue().catch((err) => this.logger.error({ err }, "queue processor crashed"));
+        this.startQueue();
       }
       return;
     }
@@ -535,7 +592,13 @@ export class ChatRuntime {
     }
 
     state.processing = true;
-    this.processQueue().catch((err) => this.logger.error({ err }, "queue processor crashed"));
+    this.startQueue();
+  }
+
+  private startQueue(): void {
+    this.queueCompletion = this.processQueue().catch((err) =>
+      this.logger.error({ err }, "queue processor crashed"),
+    );
   }
 
   private commitPendingCarrier(handoff: {
@@ -1726,9 +1789,15 @@ export class ChatRuntime {
     );
   }
 
-  private async refreshNativeSessionTitle(state: ChatRuntimeState): Promise<void> {
+  private async refreshNativeSessionTitle(
+    state: ChatRuntimeState,
+    options?: { skipCopilotApp: true; readOnly: true },
+  ): Promise<string | undefined> {
     const { connection, sessionId } = state.agent;
-    if (copilotTitleArgs(this.opts.agentCommand, this.opts.agentArgs) !== null) {
+    if (
+      !options?.skipCopilotApp &&
+      copilotTitleArgs(this.opts.agentCommand, this.opts.agentArgs) !== null
+    ) {
       try {
         const title = sanitizeSessionTitle(
           await readCopilotAppTitle(sessionId, this.opts.agentEnv),
@@ -1744,7 +1813,7 @@ export class ChatRuntime {
         state.nativeTitle = metadata.title;
         Object.assign(state.sessionMetadata, metadata);
         await this.saveSessionMetadata(sessionId, metadata);
-        return;
+        return metadata.title;
       }
     }
     const capabilities = state.agent.capabilities as acp.AgentCapabilities;
@@ -1766,7 +1835,9 @@ export class ChatRuntime {
         if (this.aborted || this.state !== state) return;
         const found = result.sessions.find((item) => item.sessionId === sessionId);
         if (found) {
-          const title = sanitizeSessionTitle(found.title ?? undefined) ?? state.nativeTitle;
+          const listedTitle = sanitizeSessionTitle(found.title ?? undefined);
+          if (options?.readOnly) return listedTitle;
+          const title = listedTitle ?? state.nativeTitle;
           const metadata = {
             ...(title !== undefined ? { title } : {}),
             ...(found.updatedAt ? { sessionUpdatedAt: found.updatedAt } : {}),
@@ -1775,7 +1846,7 @@ export class ChatRuntime {
           if (Object.keys(metadata).length === 0) return;
           Object.assign(state.sessionMetadata, metadata);
           await this.saveSessionMetadata(sessionId, metadata);
-          return;
+          return title;
         }
         cursor = result.nextCursor ?? undefined;
         if (!cursor || seenCursors.has(cursor)) return;
@@ -1833,31 +1904,38 @@ export class ChatRuntime {
       )
         return;
 
-      const route = router.activateBootstrap("metadata", { sessionUpdate: async () => {} });
-      try {
-        await withTimeout(
-          Promise.race([
-            state.agent.connection.prompt({
-              sessionId: state.agent.sessionId,
-              prompt: [{ type: "text", text: `/rename ${title}` }],
-            }),
-            state.agent.connection.closed.then(() => {
-              throw new AgentDisconnectedError();
-            }),
-          ]),
-          5_000,
-        );
-      } catch (error) {
-        if (isTimeoutError(error)) {
-          router.connectionShutdown();
-          killAgent(state.agent.process);
-        }
-        throw error;
-      } finally {
-        router.closeBootstrap(route);
-      }
+      await this.runCopilotRename(state, title);
     } catch (err) {
       this.logger.warn({ err }, "Copilot session title update failed");
+    }
+  }
+
+  private async runCopilotRename(state: ChatRuntimeState, title: string): Promise<void> {
+    const router = state.router;
+    if (!router?.isConnectionHealthy()) throw new Error("Copilot ACP 连接不可用。");
+    const route = router.activateBootstrap("metadata", { sessionUpdate: async () => {} });
+    try {
+      await withTimeout(
+        Promise.race([
+          state.agent.connection.prompt({
+            sessionId: state.agent.sessionId,
+            prompt: [{ type: "text", text: `/rename ${title}` }],
+          }),
+          state.agent.connection.closed.then(() => {
+            throw new AgentDisconnectedError();
+          }),
+        ]),
+        5_000,
+      );
+    } catch (error) {
+      if (isTimeoutError(error)) {
+        router.connectionShutdown();
+        killAgent(state.agent.process);
+        if (!this.promptInFlight && this.state === state) this.state = null;
+      }
+      throw error;
+    } finally {
+      router.closeBootstrap(route);
     }
   }
 

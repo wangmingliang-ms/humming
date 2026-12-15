@@ -92,6 +92,15 @@ export type ControlRequest =
     }
   | {
       readonly id?: string | number;
+      readonly method: "renameSession";
+      readonly params: {
+        readonly chatId: string;
+        readonly threadId?: string | null;
+        readonly title: string;
+      };
+    }
+  | {
+      readonly id?: string | number;
       readonly method: "agentProbeFailed";
       readonly params: {
         readonly chatId: string;
@@ -139,6 +148,7 @@ export interface GatewayControlHandlers {
     noticeMessageId?: string | null,
   ): Promise<unknown>;
   bindSession(record: SessionRecord, noticeMessageId?: string | null): Promise<unknown>;
+  renameSession?(chatId: string, threadId: string | null, title: string): Promise<unknown>;
   agentProbeFailed(
     chatId: string,
     threadId: string | null,
@@ -319,6 +329,17 @@ export class GatewayControlServer {
               parsed.params.noticeMessageId ?? null,
             ),
           };
+        case "renameSession":
+          if (!this.handlers.renameSession) throw new Error("session rename unavailable");
+          return {
+            ok: true,
+            id: parsed.id,
+            result: await this.handlers.renameSession(
+              parsed.params.chatId,
+              parsed.params.threadId ?? null,
+              parsed.params.title,
+            ),
+          };
         case "agentProbeFailed":
           return {
             ok: true,
@@ -439,6 +460,10 @@ function isControlRequest(value: unknown): value is ControlRequest {
   if (value["method"] === "bindSession") {
     const params = value["params"];
     return isRecord(params) && isSessionRecord(params["record"]);
+  }
+  if (value["method"] === "renameSession") {
+    const params = value["params"];
+    return isControlScope(params) && typeof params["title"] === "string";
   }
   if (value["method"] === "agentProbeFailed") {
     const params = value["params"];

@@ -423,8 +423,8 @@ describe("reception area", () => {
     expect(agents).toContain(settingsPath);
     expect(agents).toContain("HUMMING_THREAD_ID");
     expect(agents).toContain("topic override");
-    expect(agents).toContain("session configure --agent <agent> --cwd <repo>");
-    expect(agents).toContain("session bind --agent <agent> --session-id <id>");
+    expect(agents).toContain("session list --agent <agent> --cwd <repo> --json");
+    expect(agents).toContain("session bind <id> --agent <agent>");
     expect(claude).toEqual(agents);
   });
 

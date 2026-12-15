@@ -69,7 +69,7 @@ describe("installHomeTemplates", () => {
       "The Gateway restores it in its original directory before switching the topic.",
     );
     expect(guide).toContain("On failure, report the error and keep the original session.");
-    expect(guide).toContain("humming session bind --agent <agent> --session-id <id>");
+    expect(guide).toContain("humming session bind <id> --agent <agent>");
     expect(guide).toContain("do not migrate an override from historical `SessionRecord.cwd`.");
     expect(agents).toContain("Agent/Model/Mode/Permission/Config into `bindings`");
     expect(agents).toContain("/agent [agent]");

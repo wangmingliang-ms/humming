@@ -144,7 +144,11 @@ export interface LarkPresenter {
    * lightweight system acknowledgements. This path is intentionally compact; use
    * {@link replyCommandResultCard} for slash-command listing/query output.
    */
-  replyNoticeCard(replyToMessageId: string, notice: NoticeCardSpec): Promise<string | null>;
+  replyNoticeCard(
+    replyToMessageId: string,
+    notice: NoticeCardSpec,
+    opts?: { replyInThread?: boolean },
+  ): Promise<string | null>;
 
   /** Patch an existing notice card. Returns false when the transport rejects. */
   updateNoticeCard?(messageId: string, notice: NoticeCardSpec): Promise<boolean>;
